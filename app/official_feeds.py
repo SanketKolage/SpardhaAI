@@ -2,7 +2,7 @@
 import asyncio,hashlib,os,re,logging
 from datetime import datetime,timezone,timedelta
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit,urljoin
 import xml.etree.ElementTree as ET
 import httpx
 from bs4 import BeautifulSoup
@@ -55,6 +55,23 @@ def parse_pib(data):
         result.append((title[:300],url,published))
     return result
 
+PIB_ARCHIVE='https://www.pib.gov.in/allrelease.aspx?lang=1&reg=1'
+def parse_pib_archive(data):
+    soup=BeautifulSoup(data,'html.parser')
+    rows=[]
+    for item in soup.select('li'):
+        a=item.find('a',href=True)
+        if not a:continue
+        link=urljoin(PIB_ARCHIVE,a['href'])
+        if not valid_url(link,{'pib.gov.in','www.pib.gov.in'}) or not re.search(r'/pressrele(?:a)?se(?:page|detail)?\.aspx\?',link,re.I):continue
+        title=' '.join(a.get_text(' ',strip=True).split())
+        match=re.search(r'Posted on:\s*(\d{1,2} [A-Za-z]{3} \d{4})',item.get_text(' ',strip=True),re.I)
+        if not title or not match:continue
+        try:published=datetime.strptime(match[1],'%d %b %Y')
+        except ValueError:continue
+        rows.append((title[:150],link,published))
+    return rows
+
 def parse_mpsc(data):
     soup=BeautifulSoup(data,'html.parser')
     result=[]
@@ -72,24 +89,35 @@ def parse_mpsc(data):
     return result
 
 def fetch(url):
+    hosts={'pib.gov.in','www.pib.gov.in'} if urlsplit(url).hostname in {'pib.gov.in','www.pib.gov.in'} else {'t.me'}
     with httpx.Client(timeout=15,follow_redirects=False,headers={'User-Agent':'SpardhaAI/0.6 (official exam updates reader)'}) as client:
-        with client.stream('GET',url) as r:
-            r.raise_for_status();data=bytearray()
-            for chunk in r.iter_bytes():
-                data.extend(chunk)
-                if len(data)>2_000_000:raise ValueError('Response too large')
-    return bytes(data)
+        for attempt in range(4):
+            if not valid_url(url,hosts):raise ValueError('Unsafe redirect')
+            with client.stream('GET',url) as r:
+                if r.is_redirect:
+                    url=urljoin(url,r.headers.get('location',''))
+                    continue
+                r.raise_for_status();data=bytearray()
+                for chunk in r.iter_bytes():
+                    data.extend(chunk)
+                    if len(data)>2_000_000:raise ValueError('Response too large')
+                return bytes(data)
+    raise ValueError('Too many redirects')
 
-def refresh():
+def refresh(force_failed=False):
     for feed,(_,url,_) in FEEDS.items():
         with SessionLocal() as db:
             state=db.get(FeedState,feed)
             if not state:state=FeedState(feed=feed);db.add(state)
             now=datetime.utcnow()
-            if state.checked and state.checked>now-timedelta(hours=6):continue
+            if not (force_failed and state.error) and state.checked and state.checked>now-(timedelta(minutes=15) if state.error else timedelta(hours=6)):continue
             state.checked=now
             try:
-                rows=(parse_pib if feed=='pib' else parse_mpsc)(fetch(url))
+                if feed=='pib':
+                    try:rows=parse_pib(fetch(url))
+                    except Exception:rows=[]
+                    if not rows:rows=parse_pib_archive(fetch(PIB_ARCHIVE))
+                else:rows=parse_mpsc(fetch(url))
                 if not rows:raise ValueError('No valid records')
                 for title,link,published in rows:
                     if published>now+timedelta(days=1):continue
@@ -105,10 +133,12 @@ def refresh():
             db.commit()
 
 async def loop():
+    first=True
     while True:
-        try:await asyncio.to_thread(refresh)
+        try:await asyncio.to_thread(refresh,first)
         except Exception:logging.exception('Official feed refresh failed')
-        await asyncio.sleep(6*3600)
+        first=False
+        await asyncio.sleep(15*60)
 
 @app.on_event('startup')
 async def start_feeds():
@@ -127,5 +157,5 @@ def updates(db=Depends(db_session)):
     for name,(kind,url,label) in FEEDS.items():
         state=db.get(FeedState,name)
         items=db.query(OfficialItem).filter_by(feed=name).order_by(OfficialItem.published.desc()).limit(30)
-        out.append({'type':kind,'source':label,'source_url':url,'last_checked':iso(state.checked) if state else None,'last_success':iso(state.success) if state else None,'error':bool(state and state.error),'items':[{'title':i.title,'url':i.url,'published':iso(i.published)} for i in items]})
+        out.append({'type':kind,'source':label,'source_url':PIB_ARCHIVE if name=='pib' else url,'last_checked':iso(state.checked) if state else None,'last_success':iso(state.success) if state else None,'error':bool(state and state.error),'items':[{'title':i.title,'url':i.url,'published':iso(i.published)} for i in items]})
     return {'feeds':out,'schedule':'Every six hours while service is awake; free hosting may sleep.'}

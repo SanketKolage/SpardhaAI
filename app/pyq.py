@@ -59,6 +59,12 @@ class Review(BaseModel):
 class ReviewBatch(BaseModel):
     records:list[Review]=Field(min_length=1,max_length=100)
 
+def link_candidates(db,source,page,number,qid):
+    # Link identity only; the published transcription, not OCR, is the validated text.
+    for c in db.query(Candidate).filter_by(source=source,page=page,status='pending'):
+        if json.loads(c.payload).get('number')==number:
+            c.status='converted';c.question_id=qid
+
 def publish(batch,db):
     created=0;existing=0
     for r in batch.records:
@@ -72,7 +78,10 @@ def publish(batch,db):
         answer=answers[r.number][0]
         if answer is None or answer!=r.correct:raise ValueError('Cancelled or mismatched key')
         old=db.query(PYQPublication).filter_by(paper=paper,booklet='A',number=r.number).first()
-        if old:existing+=1;continue
+        if old:
+            existing+=1
+            link_candidates(db,PREFIX+paper,r.page,r.number,old.question_id)
+            continue
         source=f'MPSC {r.year} • Set A Q{r.number}, paper p.{r.page}; final key {date} p.{kp} (supplied copies)'
         answer_label=r.options[answer]
         v=QuestionInput(subject=r.subject,exam=exam,en=r.en,mr=r.mr,options=r.options,correct=answer,source=source,
@@ -81,6 +90,7 @@ def publish(batch,db):
         q=Question(**v.model_dump(exclude={'options'}),options=json.dumps(v.options,ensure_ascii=False),reviewed=True)
         db.add(q);db.flush()
         db.add(PYQPublication(question_id=q.id,paper=paper,key_source=key,paper_page=r.page,key_page=kp,number=r.number,booklet='A',key_digest=hashlib.sha256(keyrow.text.encode()).hexdigest()))
+        link_candidates(db,PREFIX+paper,r.page,r.number,q.id)
         created+=1
     return {'published':created,'already_published':existing}
 
@@ -99,8 +109,13 @@ def matches(u=Depends(admin),db=Depends(db_session)):
             if not k:continue
             try:answers=parse_key(k.text,start)
             except ValueError:continue
-            published={x.number for x in db.query(PYQPublication).filter_by(paper=paper)}
-            rows += [dict(year=year,paper=paper,key=key,key_page=page,number=n,booklet='A',correct=a[0],status='published' if n in published else 'cancelled' if a[0] is None else 'requires_visual_review') for n,a in answers.items()]
+            all_publications={x.number for x in db.query(PYQPublication).filter_by(paper=paper)}
+            published={x.number for x in db.query(PYQPublication).join(Question).filter(PYQPublication.paper==paper,Question.reviewed.is_(True))}
+            candidates={}
+            for c in db.query(Candidate).filter_by(source=PREFIX+paper,status='pending'):
+                n=json.loads(c.payload).get('number')
+                if n is not None:candidates.setdefault(n,[]).append({'id':c.id,'page':c.page})
+            rows += [dict(year=year,paper=paper,key=key,key_page=page,number=n,booklet='A',correct=a[0],draft_candidates=candidates.get(n,[]),status='published' if n in published else 'withheld' if n in all_publications else 'cancelled' if a[0] is None else 'requires_visual_review') for n,a in answers.items()]
     return {'rows':rows,'note':'Key mapping does not verify OCR questions. Review the actual booklet and all four options before publishing.'}
 
 @app.get('/api/content/status')

@@ -39,3 +39,9 @@ def test_feed_parsers():
     with pytest.raises(ValueError):parse_pib(b'<!DOCTYPE x><rss/>')
     html=b'<div class="tgme_widget_message" data-post="official_mpsc/123"><time datetime="2026-12-01T08:00:00Z"></time><div class="tgme_widget_message_text">Fixture notice</div></div>'
     assert parse_mpsc(html)[0][1]=='https://t.me/official_mpsc/123'
+
+def test_archive_fallback():
+    from app.official_feeds import parse_pib_archive
+    html=b'<ul><li><a href="/PressReleasePage.aspx?PRID=123">Fixture press release</a> Posted on: 11 Dec 2026</li></ul>'
+    rows=parse_pib_archive(html)
+    assert len(rows)==1 and rows[0][2].date().isoformat()=='2026-12-11'
