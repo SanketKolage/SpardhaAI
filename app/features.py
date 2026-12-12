@@ -41,7 +41,7 @@ class StartMock(BaseModel):
 
 def eligible(db,exam='All MPSC',subject='',demo=False):
     q=db.query(Question).filter(Question.source=='Original illustrative sample; not official' if demo else Question.reviewed.is_(True))
-    if exam!='All MPSC' and not demo:q=q.filter(Question.exam.in_([exam,'All MPSC']))
+    if exam!='All MPSC' and not demo:q=q.filter(Question.exam.in_([exam,'All MPSC']+(['Group B/C'] if exam in ('Group B','Group C') else [])))
     if subject:q=q.filter_by(subject=subject)
     return q
 
@@ -199,5 +199,56 @@ def save_mock_answer(mid:int,v:SaveMockAnswer,u=Depends(current_user),db=Depends
     if a:a.selected=v.selected
     else:db.add(MockAnswer(mock_id=mid,question_id=v.question_id,selected=v.selected))
     db.commit();return {'saved':True}
+
+Base.metadata.create_all(engine)
+
+class Candidate(Base):
+    __tablename__='content_candidates'
+    id=Column(Integer,primary_key=True)
+    fingerprint=Column(String(64),unique=True,nullable=False)
+    source=Column(String(500),nullable=False)
+    page=Column(Integer,nullable=False)
+    payload=Column(Text,nullable=False)
+    status=Column(String(20),nullable=False,default='pending')
+    question_id=Column(Integer,ForeignKey('questions.id'),nullable=True)
+
+class CandidateInput(BaseModel):
+    source:str=Field(max_length=500)
+    page:int=Field(ge=1)
+    number:int|None=None
+    reference_id:str|None=Field(default=None,max_length=64)
+    question:str|None=Field(default=None,max_length=8000)
+    raw_bilingual_question:str|None=Field(default=None,max_length=16000)
+    options:list[str]|None=Field(default=None,max_length=4)
+    suggested_answer_index:int|None=Field(default=None,ge=0,le=3)
+    note:str|None=Field(default=None,max_length=500)
+
+class CandidateBatch(BaseModel):
+    candidates:list[CandidateInput]=Field(min_length=1,max_length=50)
+
+@app.post('/api/admin/import/candidates')
+def import_candidates(v:CandidateBatch,u=Depends(admin),db=Depends(db_session)):
+    inserted=0
+    for candidate in v.candidates:
+        raw=candidate.model_dump()
+        if not (candidate.question or candidate.raw_bilingual_question):raise HTTPException(422,'Missing draft text')
+        key=hashlib.sha256(json.dumps(raw,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+        if db.query(Candidate).filter_by(fingerprint=key).first():continue
+        db.add(Candidate(fingerprint=key,source=candidate.source,page=candidate.page,payload=json.dumps(raw,ensure_ascii=False)));db.flush();inserted+=1
+    db.add(Audit(actor_id=u.id,action='import_candidates',details=str(inserted)));db.commit();return {'inserted':inserted}
+
+@app.get('/api/admin/import/candidates')
+def list_candidates(offset:int=0,limit:int=25,u=Depends(admin),db=Depends(db_session)):
+    q=db.query(Candidate).filter_by(status='pending')
+    return {'total':q.count(),'candidates':[dict(json.loads(x.payload),id=x.id) for x in q.order_by(Candidate.id).offset(max(0,offset)).limit(min(50,max(1,limit)))]}
+
+@app.post('/api/admin/import/candidates/{cid}/convert')
+def convert_candidate(cid:int,v:QuestionInput,u=Depends(admin),db=Depends(db_session)):
+    c=db.query(Candidate).filter_by(id=cid,status='pending').with_for_update().first()
+    if not c:raise HTTPException(404,'Pending candidate not found')
+    q=Question(**v.model_dump(exclude={'options'}),options=json.dumps(v.options,ensure_ascii=False),reviewed=False)
+    db.add(q);db.flush();c.status='converted';c.question_id=q.id
+    db.add(Audit(actor_id=u.id,action='convert_candidate',details=f'{cid}:{q.id}'));db.commit()
+    return {'id':q.id,'reviewed':False}
 
 Base.metadata.create_all(engine)

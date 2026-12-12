@@ -144,3 +144,31 @@ def test_test_order_captured_payment_and_replay(client,monkeypatch):
     assert client.post('/api/billing/verify',headers=h,json=data).json()==result.json()
     assert client.post('/api/billing/order',headers=h,json={'plan':'pro'}).status_code==200
     assert client.get('/api/billing/status',headers=h).json()['plan']=='premium'
+
+def test_candidate_review_queue_and_vector_disabled(client):
+    h=reg(client,'student@example.com');adm=reg(client,'admin@example.com')
+    candidate={'source':'MPSC Group C.pdf','page':3,'number':1,'raw_bilingual_question':'Unverified sample text for draft review.','suggested_answer_index':None}
+    assert client.post('/api/admin/import/candidates',headers=h,json={'candidates':[candidate]}).status_code==403
+    assert client.post('/api/admin/import/candidates',headers=adm,json={'candidates':[candidate]}).json()['inserted']==1
+    cid=client.get('/api/admin/import/candidates',headers=adm).json()['candidates'][0]['id']
+    draft={'subject':'Polity','exam':'Group C','en':'An example draft question?','mr':'नमुना मसुदा प्रश्न कोणता?', 'options':['One','Two','Three','Four'],'correct':0,'explanation_en':'Example draft explanation.','explanation_mr':'मसुदा स्पष्टीकरण.','source':'MPSC Group C.pdf page 3'}
+    x=client.post(f'/api/admin/import/candidates/{cid}/convert',headers=adm,json=draft)
+    assert x.status_code==200 and x.json()['reviewed'] is False
+    assert client.get('/api/questions?exam=Group%20C',headers=h).json()['questions']==[]
+    assert client.get('/api/admin/import/candidates',headers=adm).json()['total']==0
+    assert client.post('/api/admin/rag/index',headers=adm).status_code==503
+
+def test_optional_vector_index_uses_only_reviewed_sources(client,monkeypatch):
+    import app.rag as rag
+    h=reg(client,'student@example.com');adm=reg(client,'admin@example.com')
+    monkeypatch.setenv('ENABLE_VECTOR_RAG','true')
+    monkeypatch.setenv('OPENAI_API_KEY','fake-for-test')
+    monkeypatch.setattr(rag,'embed',lambda texts:[[1.0,0.0] for _ in texts])
+    source=client.post('/api/admin/sources',headers=adm,json={'title':'River geography','body':'The Godavari is a major river of Maharashtra.'}).json()
+    assert client.post('/api/admin/rag/index',headers=adm).json()['indexed']==0
+    client.patch('/api/admin/sources/'+str(source['id'])+'/review',headers=adm)
+    assert client.post('/api/admin/rag/index',headers=adm).json()['indexed']==1
+    assert client.post('/api/admin/rag/index',headers=adm).json()['indexed']==0
+    from app.main import retrieve
+    with SessionLocal() as db:
+        assert retrieve('अन्य शब्द',db)[0].id==source['id']
