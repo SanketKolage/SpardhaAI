@@ -48,7 +48,7 @@ def eligible(db,exam='All MPSC',subject='',demo=False):
 @app.post('/api/mocks')
 def start_mock(v:StartMock,u=Depends(current_user),db=Depends(db_session)):
     rows=eligible(db,v.exam,v.subject,v.demo).all()
-    if not rows:raise HTTPException(404,'No eligible questions. Choose demo mode or wait for verified content.')
+    if not rows:raise HTTPException(404,'No reviewed questions for this filter. Try another subject or exam.')
     rows=random.sample(rows,min(len(rows),v.count))
     snap=[dict(public_question(q),correct=q.correct,explanation_en=q.explanation_en,explanation_mr=q.explanation_mr) for q in rows]
     now=datetime.utcnow();m=MockSession(user_id=u.id,exam=v.exam,snapshot=json.dumps(snap,ensure_ascii=False),started=now,deadline=now+timedelta(seconds=90*len(rows)))
@@ -128,6 +128,8 @@ def list_pages(offset:int=0,limit:int=25,search:str='',u=Depends(admin),db=Depen
 def edit_question(qid:int,v:QuestionInput,u=Depends(admin),db=Depends(db_session)):
     q=db.get(Question,qid)
     if not q:raise HTTPException(404,'Question missing')
+    from .pyq import PYQPublication
+    if db.query(PYQPublication).filter_by(question_id=qid).first():raise HTTPException(422,'Source-matched PYQ is immutable; unpublish it if correction is required')
     for k,x in v.model_dump(exclude={'options'}).items():setattr(q,k,x)
     q.options=json.dumps(v.options,ensure_ascii=False);q.reviewed=False
     db.add(Audit(actor_id=u.id,action='edit_question_unpublish',details=str(qid)));db.commit()

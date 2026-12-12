@@ -48,3 +48,8 @@ Administrator setup: `python -m app.manage EMAIL --verified-owner` after indepen
 
 ### Latest release: 0.5.0
 See [the release audit and owner configuration checklist](docs/RELEASE-0.5.md). Existing sessions require a new login after upgrading. All paid features are test-only and all unreviewed PYQ material stays private.
+
+### 0.6 — source-matched PYQs and official updates
+Real reviewed content is selected by default. Samples are an explicitly separate optional sandbox. Original private PDFs, OCR pages and draft candidates remain in private storage, never in this repository. The admin API `GET /api/admin/pyq/matches` returns deterministic matches for supported 2023/2024 final-key tables (Set A). A key match is not a question review: compare the actual paper, question number, all four options and booklet before submitting `POST /api/admin/pyq/publish` with the review schema in API docs. Cancels, missing key pages and mismatches are rejected. Published questions are immutable; unpublish if a correction is required. Source labels explicitly identify supplied copies, not independent publisher certification. No fabricated reasoning is generated from bare answer keys. Other years and Talathi drafts require reliable official keys, source authentication, and OCR review.
+
+`GET /api/updates` reports cached official-source headlines, real publication dates, source links, last successful refresh, and failure state. Sources: PIB press releases RSS and verified MPSC official Telegram channel. Runs at startup and every six hours while awake; free Render sleeps, so refresh timing is not guaranteed. No paid cron, AI calls, or live payments enabled. Existing paid-provider credentials and approval obligations remain unchanged.
