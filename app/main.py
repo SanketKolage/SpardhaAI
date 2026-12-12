@@ -11,13 +11,15 @@ from fastapi import FastAPI, HTTPException, Depends, Header, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, Text, Boolean, UniqueConstraint, func
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, Text, Boolean, UniqueConstraint, func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker, Session
 
 ROOT=Path(__file__).resolve().parents[1]
 SECRET_KEY=os.getenv('SECRET_KEY','')
+if not SECRET_KEY and os.getenv('RENDER')=='true':
+    raise RuntimeError('SECRET_KEY is required on Render')
 if not SECRET_KEY:
     SECRET_KEY=secrets.token_urlsafe(48)
     print('WARNING: SECRET_KEY not configured. Sessions will reset when server restarts. Set it before production.')
@@ -58,6 +60,13 @@ class Attempt(Base):
     selected=Column(Integer,nullable=False)
     correct=Column(Boolean,nullable=False)
     created_at=Column(DateTime,default=datetime.utcnow)
+class PracticeSubmission(Base):
+    __tablename__='practice_submissions'
+    id=Column(Integer,primary_key=True)
+    user_id=Column(Integer,ForeignKey('users.id'),nullable=False)
+    nonce=Column(String(64),nullable=False)
+    attempt_id=Column(Integer,ForeignKey('attempts.id'),nullable=False)
+    __table_args__=(UniqueConstraint('user_id','nonce'),)
 class PlanTask(Base):
     __tablename__='plan_tasks'
     id=Column(Integer,primary_key=True)
@@ -91,6 +100,10 @@ class PaymentOrder(Base):
     payment_id=Column(String(150),unique=True)
     expires_at=Column(DateTime)
     created_at=Column(DateTime,default=datetime.utcnow)
+class RevokedSession(Base):
+    __tablename__='revoked_sessions'
+    jti=Column(String(64),primary_key=True)
+    expires_at=Column(DateTime,nullable=False,index=True)
 class Audit(Base):
     __tablename__='audits'
     id=Column(Integer,primary_key=True)
@@ -100,17 +113,44 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 Base.metadata.create_all(engine)
-app=FastAPI(title='SpardhaAI API',version='0.4.1',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.5.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
+class BodyLimit:
+    def __init__(self,app):self.app=app
+    async def __call__(self,scope,receive,send):
+        if scope['type']!='http' or not scope.get('path','').startswith('/api/') or scope.get('method') not in ('POST','PATCH','PUT'):
+            return await self.app(scope,receive,send)
+        chunks=[];size=0
+        while True:
+            message=await receive()
+            if message['type']=='http.disconnect':return
+            body=message.get('body',b'');size+=len(body)
+            if size>8_000_000:
+                return await Response('Request too large',status_code=413)(scope,receive,send)
+            chunks.append(body)
+            if not message.get('more_body'):break
+        sent=False
+        async def replay():
+            nonlocal sent
+            if not sent:
+                sent=True;return {'type':'http.request','body':b''.join(chunks),'more_body':False}
+            return await receive()
+        return await self.app(scope,replay,send)
+app.add_middleware(BodyLimit)
 app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','PATCH','DELETE'],allow_headers=['Authorization','Content-Type'])
 
 # Simple per-process rate limiting; replace with Redis in multi-instance production.
 rate=defaultdict(list)
 @app.middleware('http')
 async def limit(request:Request,call_next):
-    if request.url.path.startswith('/api/') and int(request.headers.get('content-length','0') or '0')>8_000_000:return Response('Request too large',status_code=413)
-    if request.url.path.startswith(('/api/auth','/api/tutor','/api/billing')):
-        ip=request.client.host if request.client else 'unknown'
+    if request.url.path.startswith('/api/'):
+        try:size=int(request.headers.get('content-length','0') or '0')
+        except ValueError:return Response('Invalid content length',status_code=400)
+        if size<0 or size>8_000_000:return Response('Request too large',status_code=413)
+    if request.url.path.startswith(('/api/auth','/api/tutor','/api/billing')) and request.url.path!='/api/billing/webhook':
+        group=request.url.path.split('/')[2]
+        auth=request.headers.get('authorization','')
+        ip=(hashlib.sha256(auth.encode()).hexdigest() if group!='auth' and auth else (request.client.host if request.client else 'unknown'),group)
         now=time.monotonic()
         if len(rate)>4096:
             for k in list(rate):
@@ -126,19 +166,31 @@ async def limit(request:Request,call_next):
     response.headers['Permissions-Policy']='camera=(), microphone=(), geolocation=()'
     response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline'; frame-src https://*.razorpay.com; connect-src 'self' https://*.razorpay.com; img-src 'self' data: https://*.razorpay.com; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
     if request.url.path.startswith('/api/'):response.headers['Cache-Control']='no-store'
+    if os.getenv('RENDER')=='true':response.headers['Strict-Transport-Security']='max-age=31536000'
     return response
 
 def db_session():
     with SessionLocal() as db: yield db
 
 def encode_pw(password,salt): return hashlib.scrypt(password.encode(),salt=bytes.fromhex(salt),n=2**14,r=8,p=1).hex()
-def token(u): return jwt.encode({'sub':str(u.id),'exp':datetime.now(timezone.utc)+timedelta(days=7)},SECRET_KEY,algorithm='HS256')
-def current_user(authorization:Optional[str]=Header(default=None),db:Session=Depends(db_session)):
-    if not authorization or not authorization.startswith('Bearer '): raise HTTPException(401,'Login required')
-    try: uid=int(jwt.decode(authorization[7:],SECRET_KEY,algorithms=['HS256'])['sub'])
-    except Exception: raise HTTPException(401,'Invalid or expired session')
+def password_version(u):return hmac.new(SECRET_KEY.encode(),(u.salt+u.pw_hash).encode(),hashlib.sha256).hexdigest()
+def token(u):
+    now=datetime.now(timezone.utc)
+    return jwt.encode({'sub':str(u.id),'exp':now+timedelta(days=1),'iat':now,'jti':secrets.token_hex(24),'pwd':password_version(u)},SECRET_KEY,algorithm='HS256')
+def claims(authorization):
+    if not authorization or not authorization.startswith('Bearer '):raise HTTPException(401,'Login required')
+    try:return jwt.decode(authorization[7:],SECRET_KEY,algorithms=['HS256'],options={'require':['sub','exp','jti','pwd']})
+    except jwt.InvalidTokenError:raise HTTPException(401,'Invalid or expired session')
+def current_user(request:Request,authorization:Optional[str]=Header(default=None),db:Session=Depends(db_session)):
+    c=claims(authorization)
+    try:uid=int(c['sub'])
+    except (TypeError,ValueError):raise HTTPException(401,'Invalid session')
     user=db.get(User,uid)
-    if not user: raise HTTPException(401,'Account not found')
+    if not user or not hmac.compare_digest(str(c['pwd']),password_version(user)) or db.get(RevokedSession,c['jti']):
+        raise HTTPException(401,'Invalid or expired session')
+    if os.getenv('REQUIRE_VERIFIED_EMAIL','false').lower()=='true' and not request.url.path.startswith(('/api/auth/','/api/account/')) and request.url.path!='/api/me':
+        from .accounts import AccountVerification
+        if not db.get(AccountVerification,user.id):raise HTTPException(403,'Verify your email in Account settings before using study features')
     return user
 
 def admin(user:User=Depends(current_user)):
@@ -152,7 +204,7 @@ class Login(BaseModel): email:str=Field(max_length=254);password:str=Field(max_l
 @app.post('/api/auth/register')
 def register(v:Register,db:Session=Depends(db_session)):
     email=v.email.strip().lower()
-    if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',email):raise HTTPException(422,'Invalid email')
+    if len(v.name.strip())<2 or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',email):raise HTTPException(422,'Invalid email')
     if db.query(User).filter_by(email=email).first():raise HTTPException(409,'Email already registered')
     salt=secrets.token_hex(16)
     u=User(email=email,name=v.name.strip(),salt=salt,pw_hash=encode_pw(v.password,salt),is_admin=False)
@@ -165,7 +217,8 @@ def register(v:Register,db:Session=Depends(db_session)):
 @app.post('/api/auth/login')
 def login(v:Login,db:Session=Depends(db_session)):
     u=db.query(User).filter_by(email=v.email.strip().lower()).first()
-    if not u or not hmac.compare_digest(u.pw_hash,encode_pw(v.password,u.salt)):
+    computed=encode_pw(v.password,u.salt if u else '0'*32)
+    if not u or not hmac.compare_digest(u.pw_hash,computed):
         raise HTTPException(401,'Invalid email or password')
     return {'token':token(u),'user':{'id':u.id,'email':u.email,'name':u.name,'is_admin':u.is_admin}}
 @app.get('/api/me')
@@ -196,14 +249,23 @@ def questions(exam:str='All MPSC',subject:str='',limit:int=20,demo:bool=False,db
     q=eligible(db,exam,subject,demo)
     rows=q.order_by(Question.id).limit(min(max(limit,1),100)).all()
     return {'questions':[public_question(x) for x in rows],'notice':'Illustrative sample questions, not official.' if demo else 'Admin-reviewed content only.'}
-class Answer(BaseModel): question_id:int;selected:int=Field(ge=0,le=3)
+class Answer(BaseModel): question_id:int;selected:int=Field(ge=0,le=3);nonce:str|None=Field(default=None,pattern=r'^[A-Za-z0-9_-]{8,64}$')
 @app.post('/api/attempts')
 def attempt(v:Answer,u:User=Depends(current_user),db:Session=Depends(db_session)):
     q=db.get(Question,v.question_id)
     if not q or (not q.reviewed and q.source!='Original illustrative sample; not official'):raise HTTPException(404,'Question not found')
+    if v.nonce:
+        db.query(User).filter_by(id=u.id).with_for_update().one()
+        previous=db.query(PracticeSubmission).filter_by(user_id=u.id,nonce=v.nonce).first()
+        if previous:
+            a=db.get(Attempt,previous.attempt_id)
+            if a.question_id!=v.question_id or a.selected!=v.selected:raise HTTPException(409,'Answer idempotency key already used')
+            return {'correct':a.correct,'correct_index':q.correct,'explanation_en':q.explanation_en,'explanation_mr':q.explanation_mr}
     correct=q.correct==v.selected
     a=Attempt(user_id=u.id,question_id=q.id,selected=v.selected,correct=correct)
-    db.add(a);db.commit()
+    db.add(a);db.flush()
+    if v.nonce:db.add(PracticeSubmission(user_id=u.id,nonce=v.nonce,attempt_id=a.id))
+    db.commit()
     return {'correct':correct,'correct_index':q.correct,'explanation_en':q.explanation_en,'explanation_mr':q.explanation_mr}
 @app.get('/api/analytics')
 def analytics(u:User=Depends(current_user),db:Session=Depends(db_session)):
@@ -218,7 +280,8 @@ def analytics(u:User=Depends(current_user),db:Session=Depends(db_session)):
         stat['attempted']+=1;stat['correct']+=int(a.correct)
     from .features import MockSession
     mocks=db.query(MockSession).filter(MockSession.user_id==u.id,MockSession.submitted.is_not(None)).count()
-    return {'daily':dict(sorted(daily.items())[-30:]),'mock_completed':mocks,'attempted':len(rows),'correct':sum(int(a.correct) for a,_ in rows),'accuracy':round(100*sum(int(a.correct) for a,_ in rows)/len(rows)) if rows else 0,'subjects':subjects}
+    demo_attempted=sum(q.source in ('Original illustrative sample; not official','Archived illustrative sample') for _,q in rows)
+    return {'demo_attempted':demo_attempted,'reviewed_attempted':len(rows)-demo_attempted,'daily':dict(sorted(daily.items())[-30:]),'mock_completed':mocks,'attempted':len(rows),'correct':sum(int(a.correct) for a,_ in rows),'accuracy':round(100*sum(int(a.correct) for a,_ in rows)/len(rows)) if rows else 0,'subjects':subjects}
 class GeneratePlan(BaseModel): hours:int=Field(ge=1,le=8)
 @app.post('/api/plan/generate')
 def generate_plan(v:GeneratePlan,u:User=Depends(current_user),db:Session=Depends(db_session)):
@@ -278,6 +341,7 @@ class TutorPrompt(BaseModel): question:str=Field(min_length=3,max_length=1000);l
 @app.post('/api/tutor')
 def tutor(v:TutorPrompt,u:User=Depends(current_user),db:Session=Depends(db_session)):
     if v.language not in ('en','mr'):raise HTTPException(422,'Unsupported language')
+    db.query(User).filter_by(id=u.id).with_for_update().one()
     sub=db.query(Subscription).filter_by(user_id=u.id).first()
     plan=sub.plan if sub and sub.status=='active' and sub.expires_at and sub.expires_at>datetime.utcnow() else 'free'
     quota={'free':5,'premium':30,'pro':80}.get(plan,5)
@@ -290,27 +354,37 @@ def tutor(v:TutorPrompt,u:User=Depends(current_user),db:Session=Depends(db_sessi
     providers=[('gemini',os.getenv('GEMINI_MODEL','gemini-2.0-flash'),os.getenv('GEMINI_API_KEY')),('openai',os.getenv('OPENAI_MODEL','gpt-4.1-mini'),os.getenv('OPENAI_API_KEY'))]
     for provider,model,key in providers:
         if not key:continue
-        try:return {'mode':provider,'answer':external_answer(provider,model,key,v.question,context,v.language),'citations':citations}
-        except (HTTPError,URLError,TimeoutError,KeyError,ValueError) as e:print('Tutor provider failure',provider,type(e).__name__)
+        try:
+            answer=external_answer(provider,model,key,v.question,context,v.language)
+            ids=set(re.findall(r'\[(q?\d+)\]',answer))
+            known={str(c['id']) for c in citations}
+            if not ids or not ids.issubset(known):continue
+            return {'mode':provider,'answer':answer,'citations':[c for c in citations if str(c['id']) in ids]}
+        except (HTTPError,URLError,TimeoutError,KeyError,ValueError,TypeError,IndexError,AttributeError) as e:print('Tutor provider failure',provider,type(e).__name__)
     return {'mode':'source_excerpt','answer':('तपासलेल्या स्त्रोताचा उतारा: ' if v.language=='mr' else 'Verified source excerpt (AI not configured): ')+sources[0].body[:700],'citations':citations}
 
 class QuestionInput(BaseModel):
     subject:str=Field(min_length=2,max_length=64)
-    exam:str='All MPSC'
+    exam:str=Field(default='All MPSC',min_length=1,max_length=64)
     en:str=Field(min_length=5,max_length=4000)
     mr:str=Field(min_length=5,max_length=4000)
     options:list[str]=Field(min_length=4,max_length=4)
+    @field_validator('options')
+    @classmethod
+    def validate_options(cls,values):
+        if any(not x.strip() or len(x)>2000 for x in values) or len({x.strip().casefold() for x in values})!=4:raise ValueError('Four distinct non-empty options required')
+        return values
     correct:int=Field(ge=0,le=3)
-    explanation_en:str=Field(min_length=3)
-    explanation_mr:str=Field(min_length=3)
+    explanation_en:str=Field(min_length=3,max_length=4000)
+    explanation_mr:str=Field(min_length=3,max_length=4000)
     source:str=Field(min_length=3,max_length=300)
 class SourceInput(BaseModel): title:str=Field(min_length=3,max_length=250);body:str=Field(min_length=20,max_length=10000);url:str=Field(default='',max_length=500,pattern=r'^(https?://[^\s]+)?$')
 @app.get('/api/admin/overview')
 def overview(u:User=Depends(admin),db:Session=Depends(db_session)):
     return {'students':db.query(User).count(),'questions':db.query(Question).count(),'reviewed_questions':db.query(Question).filter_by(reviewed=True).count(),'sources':db.query(Source).count(),'reviewed_sources':db.query(Source).filter_by(reviewed=True).count(),'test_subscriptions':db.query(Subscription).filter(Subscription.plan!='free').count()}
 @app.get('/api/admin/questions')
-def admin_questions(u:User=Depends(admin),db:Session=Depends(db_session)):
-    return [dict(public_question(x),correct=x.correct,explanation_en=x.explanation_en,explanation_mr=x.explanation_mr) for x in db.query(Question).order_by(Question.id.desc()).limit(150)]
+def admin_questions(offset:int=0,limit:int=50,search:str='',u:User=Depends(admin),db:Session=Depends(db_session)):
+    return [dict(public_question(x),correct=x.correct,explanation_en=x.explanation_en,explanation_mr=x.explanation_mr) for x in db.query(Question).filter(Question.en.ilike('%'+search[:120]+'%') | Question.mr.ilike('%'+search[:120]+'%') | Question.source.ilike('%'+search[:120]+'%')).order_by(Question.id.desc()).offset(max(0,offset)).limit(min(100,max(1,limit)))]
 @app.post('/api/admin/questions')
 def add_question(v:QuestionInput,u:User=Depends(admin),db:Session=Depends(db_session)):
     q=Question(**v.model_dump(exclude={'options'}),options=json.dumps(v.options,ensure_ascii=False),reviewed=False)
@@ -319,13 +393,14 @@ def add_question(v:QuestionInput,u:User=Depends(admin),db:Session=Depends(db_ses
 def review_question(qid:int,u:User=Depends(admin),db:Session=Depends(db_session)):
     q=db.get(Question,qid)
     if not q:raise HTTPException(404,'Missing question')
+    if q.source=='Original illustrative sample; not official':raise HTTPException(422,'Demo questions cannot be published as official content; edit the verified source first')
     q.reviewed=True;db.add(Audit(actor_id=u.id,action='review_question',details=str(qid)));db.commit();return {'id':qid,'reviewed':True}
 @app.post('/api/admin/sources')
 def add_source(v:SourceInput,u:User=Depends(admin),db:Session=Depends(db_session)):
     s=Source(**v.model_dump(),reviewed=False);db.add(s);db.flush();db.add(Audit(actor_id=u.id,action='create_source',details=str(s.id)));db.commit();return {'id':s.id,'reviewed':False}
 @app.get('/api/admin/sources')
-def admin_sources(u:User=Depends(admin),db:Session=Depends(db_session)):
-    return [{'id':s.id,'title':s.title,'reviewed':s.reviewed,'url':s.url} for s in db.query(Source).order_by(Source.id.desc()).all()]
+def admin_sources(offset:int=0,limit:int=50,u:User=Depends(admin),db:Session=Depends(db_session)):
+    return [{'id':s.id,'title':s.title,'reviewed':s.reviewed,'url':s.url} for s in db.query(Source).order_by(Source.id.desc()).offset(max(0,offset)).limit(min(100,max(1,limit)))]
 @app.patch('/api/admin/sources/{sid}/review')
 def review_source(sid:int,u:User=Depends(admin),db:Session=Depends(db_session)):
     s=db.get(Source,sid)
@@ -338,6 +413,8 @@ class OrderInput(BaseModel): plan:str
 @app.post('/api/billing/order')
 def create_order(v:OrderInput,u:User=Depends(current_user),db:Session=Depends(db_session)):
     if v.plan not in PRICES:raise HTTPException(422,'Invalid plan')
+    from .recurring import RecurringAgreement,CLOSED
+    if db.query(RecurringAgreement).filter(RecurringAgreement.user_id==u.id,RecurringAgreement.status.not_in(CLOSED)).first():raise HTTPException(409,'Cancel existing test recurring agreement first')
     key=os.getenv('RAZORPAY_KEY_ID','');secret=os.getenv('RAZORPAY_KEY_SECRET','')
     if not key or not secret:raise HTTPException(503,'Razorpay TEST keys not configured')
     if not key.startswith('rzp_test_'):raise HTTPException(403,'Live payment keys prohibited')
@@ -369,23 +446,29 @@ def verify_payment(v:VerifyPayment,u:User=Depends(current_user),db:Session=Depen
     except (URLError,HTTPError,TimeoutError):raise HTTPException(502,'Unable to verify captured payment')
     if data.get('status')!='captured' or data.get('order_id')!=v.order_id or data.get('amount')!=order.amount or data.get('currency')!='INR' or data.get('id')!=v.payment_id:
         raise HTTPException(400,'Payment not captured or inconsistent')
+    return grant_payment(db,order,v.payment_id)
+def grant_payment(db,order,payment_id):
     if order.payment_id:
-        if order.payment_id!=v.payment_id:raise HTTPException(409,'Order already paid')
+        if order.payment_id!=payment_id:raise HTTPException(409,'Order already paid')
         return {'status':'active','plan':order.plan,'mode':'test','expires_at':order.expires_at.isoformat()}
-    sub=db.query(Subscription).filter_by(user_id=u.id).with_for_update().first()
+    sub=db.query(Subscription).filter_by(user_id=order.user_id).with_for_update().first()
+    if not sub:raise HTTPException(409,'Subscription profile missing')
     now=datetime.utcnow()
-    start=max(now,sub.expires_at) if sub.expires_at and sub.plan==order.plan else now
-    order.payment_id=v.payment_id;order.expires_at=start+timedelta(days=30)
-    sub.razorpay_order_id=order.id;sub.razorpay_payment_id=v.payment_id;sub.plan=order.plan;sub.status='active';sub.expires_at=order.expires_at
+    start=max(now,sub.expires_at) if sub.expires_at and sub.plan==order.plan and sub.status=='active' else now
+    order.payment_id=payment_id;order.expires_at=start+timedelta(days=30)
+    sub.razorpay_order_id=order.id;sub.razorpay_payment_id=payment_id;sub.plan=order.plan;sub.status='active';sub.expires_at=order.expires_at
     db.commit();return {'status':'active','plan':order.plan,'mode':'test','expires_at':order.expires_at.isoformat()}
 @app.get('/api/billing/status')
 def billing_status(u:User=Depends(current_user),db:Session=Depends(db_session)):
     s=db.query(Subscription).filter_by(user_id=u.id).first()
     active=bool(s and s.status=='active' and s.expires_at and s.expires_at>datetime.utcnow())
-    return {'plan':s.plan if active else 'free','active':active,'expires_at':s.expires_at.isoformat() if active else None,'mode':'test'}
+    return {'plan':s.plan if active else 'free','active':active,'expires_at':s.expires_at.isoformat() if active else None,'mode':'test','checkout_available':bool(os.getenv('RAZORPAY_KEY_ID','').startswith('rzp_test_') and os.getenv('RAZORPAY_KEY_SECRET'))}
 @app.get('/api/health')
-def health():return {'status':'ok','release':'0.4.1','payment_mode':'test_only'}
-from . import features, rag, import_setup
+def health(db:Session=Depends(db_session)):
+    try:db.execute(text('SELECT 1'))
+    except Exception:raise HTTPException(503,'Database unavailable')
+    return {'status':'ok','release':'0.5.0','payment_mode':'test_only'}
+from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')
 def index():return FileResponse(ROOT/'static'/'index.html')

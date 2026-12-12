@@ -119,8 +119,9 @@ def import_pages(v:PageBatch,u=Depends(admin),db=Depends(db_session)):
     return {'inserted':inserted,'received':len(v.pages)}
 
 @app.get('/api/admin/import/pages')
-def list_pages(offset:int=0,limit:int=25,u=Depends(admin),db=Depends(db_session)):
+def list_pages(offset:int=0,limit:int=25,search:str='',u=Depends(admin),db=Depends(db_session)):
     q=db.query(ImportPage)
+    if search:q=q.filter(or_(ImportPage.source.ilike('%'+search[:120]+'%'),ImportPage.exam.ilike('%'+search[:120]+'%')))
     return {'total':q.count(),'pages':[{'id':p.id,'source':p.source,'exam':p.exam,'year':p.year,'page':p.page,'kind':p.kind,'method':p.method,'text':p.text,'status':p.status} for p in q.order_by(ImportPage.exam,ImportPage.id).offset(max(0,offset)).limit(min(50,max(1,limit)))]}
 
 @app.patch('/api/admin/questions/{qid}')
@@ -238,9 +239,11 @@ def import_candidates(v:CandidateBatch,u=Depends(admin),db=Depends(db_session)):
     db.add(Audit(actor_id=u.id,action='import_candidates',details=str(inserted)));db.commit();return {'inserted':inserted}
 
 @app.get('/api/admin/import/candidates')
-def list_candidates(offset:int=0,limit:int=25,u=Depends(admin),db=Depends(db_session)):
-    q=db.query(Candidate).filter_by(status='pending')
-    return {'total':q.count(),'candidates':[dict(json.loads(x.payload),id=x.id) for x in q.order_by(Candidate.id).offset(max(0,offset)).limit(min(50,max(1,limit)))]}
+def list_candidates(offset:int=0,limit:int=25,search:str='',status:str='pending',u=Depends(admin),db=Depends(db_session)):
+    if status not in ('pending','rejected','converted'):raise HTTPException(422,'Invalid candidate status')
+    q=db.query(Candidate).filter_by(status=status)
+    if search:q=q.filter(Candidate.source.ilike('%'+search[:120]+'%'))
+    return {'total':q.count(),'candidates':[dict(json.loads(x.payload),id=x.id,status=x.status) for x in q.order_by(Candidate.id).offset(max(0,offset)).limit(min(50,max(1,limit)))]}
 
 @app.post('/api/admin/import/candidates/{cid}/convert')
 def convert_candidate(cid:int,v:QuestionInput,u=Depends(admin),db=Depends(db_session)):

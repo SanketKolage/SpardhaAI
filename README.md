@@ -45,3 +45,6 @@ Use a Python service host (Render, Railway, Fly.io, VPS) and managed PostgreSQL.
 - The initial GitHub repository had a 403 integration write error. Upload this source ZIP to the repository yourself if app permissions are not fixed.
 
 Administrator setup: `python -m app.manage EMAIL --verified-owner` after independently verifying account ownership.
+
+### Latest release: 0.5.0
+See [the release audit and owner configuration checklist](docs/RELEASE-0.5.md). Existing sessions require a new login after upgrading. All paid features are test-only and all unreviewed PYQ material stays private.

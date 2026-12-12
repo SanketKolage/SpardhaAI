@@ -186,3 +186,172 @@ def test_short_lived_write_only_ingestion(client,monkeypatch):
     assert client.get('/api/admin/import/pages',headers=h).status_code==401
     monkeypatch.setenv('INGEST_SETUP_EXPIRES','0')
     assert client.post('/api/import-setup',headers=h,json={'pages':[page]}).status_code==404
+
+def test_session_logout_password_change_and_idempotent_attempts(client):
+    h=reg(client,'student@example.com')
+    second=client.post('/api/auth/login',json={'email':'student@example.com','password':'GoodPassword1234'}).json()['token']
+    q=client.get('/api/questions?demo=true',headers=h).json()['questions'][0]
+    data={'question_id':q['id'],'selected':1,'nonce':'practice123_test'}
+    assert client.post('/api/attempts',headers=h,json=data).status_code==200
+    assert client.post('/api/attempts',headers=h,json=data).status_code==200
+    assert client.get('/api/analytics',headers=h).json()['attempted']==1
+    assert client.post('/api/attempts',headers=h,json={**data,'selected':0}).status_code==409
+    assert client.post('/api/auth/password/change',headers=h,json={'current_password':'wrong-password','password':'NewPassword123456'}).status_code==400
+    r=client.post('/api/auth/password/change',headers=h,json={'current_password':'GoodPassword1234','password':'NewPassword123456'})
+    assert r.status_code==200,r.text
+    assert client.get('/api/me',headers=h).status_code==401
+    assert client.get('/api/me',headers={'Authorization':'Bearer '+second}).status_code==401
+    h2={'Authorization':'Bearer '+r.json()['token']}
+    assert client.get('/api/me',headers=h2).status_code==200
+    assert client.post('/api/auth/logout',headers=h2).json()['signed_out']
+    assert client.get('/api/me',headers=h2).status_code==401
+
+def test_email_verification_reset_expiry_and_replay(client,monkeypatch):
+    from app import accounts
+    from datetime import datetime,timedelta
+    h=reg(client,'email@example.com')
+    assert client.get('/api/account/status',headers=h).json()=={'email_verified':False,'email_service_available':False}
+    assert client.post('/api/auth/password/forgot',json={'email':'email@example.com'}).status_code==503
+    monkeypatch.setenv('RESEND_API_KEY','test-only')
+    monkeypatch.setenv('SMTP_FROM','help@example.com')
+    monkeypatch.setenv('APP_PUBLIC_URL','https://spardhaai.example.com')
+    messages=[]
+    monkeypatch.setattr(accounts,'send_mail',lambda email,purpose,code:messages.append((email,purpose,code)))
+    assert client.post('/api/auth/email/request',headers=h).status_code==200
+    assert messages[-1][1]=='verify'
+    code=messages[-1][2]
+    assert client.post('/api/auth/email/verify',json={'code':code}).json()['verified']
+    assert client.post('/api/auth/email/verify',json={'code':code}).status_code==400
+    assert client.get('/api/account/status',headers=h).json()['email_verified']
+    known=client.post('/api/auth/password/forgot',json={'email':'email@example.com'})
+    unknown=client.post('/api/auth/password/forgot',json={'email':'unknown@example.com'})
+    assert known.json()==unknown.json()
+    code=messages[-1][2]
+    assert client.post('/api/auth/password/reset',json={'code':code,'password':'ResetPassword1234'}).status_code==200
+    assert client.post('/api/auth/password/reset',json={'code':code,'password':'OtherPassword1234'}).status_code==400
+    assert client.get('/api/me',headers=h).status_code==401
+    assert client.post('/api/auth/login',json={'email':'email@example.com','password':'ResetPassword1234'}).status_code==200
+    with SessionLocal() as db:
+        from app.accounts import Challenge,digest
+        c=db.get(Challenge,digest(code));c.consumed_at=None;c.expires_at=datetime.utcnow()-timedelta(seconds=1);db.commit()
+    assert client.post('/api/auth/password/reset',json={'code':code,'password':'OtherPassword1234'}).status_code==400
+
+def test_candidate_search_pagination_rejection_and_source_withdrawal(client):
+    h=reg(client,'student@example.com');adm=reg(client,'admin@example.com')
+    c=[{'source':f'MPSC paper {n}.pdf','page':1,'question':f'Unverified question number {n}'} for n in range(30)]
+    assert client.post('/api/admin/import/candidates',headers=adm,json={'candidates':c}).json()['inserted']==30
+    second=client.get('/api/admin/import/candidates?offset=25',headers=adm).json()
+    assert len(second['candidates'])==5 and second['total']==30
+    cid=second['candidates'][0]['id']
+    assert client.get(f'/api/admin/import/candidates/{cid}',headers=h).status_code==403
+    assert client.patch(f'/api/admin/import/candidates/{cid}/status',headers=adm,json={'status':'rejected'}).json()['status']=='rejected'
+    assert client.get('/api/admin/import/candidates?status=rejected',headers=adm).json()['total']==1
+    assert client.patch(f'/api/admin/import/candidates/{cid}/status',headers=adm,json={'status':'pending'}).status_code==200
+    assert client.get('/api/admin/import/candidates?search=paper%2029',headers=adm).json()['total']==1
+    r=client.post('/api/admin/sources',headers=adm,json={'title':'Godavari','body':'Godavari runs through many districts in Maharashtra.'})
+    sid=r.json()['id']
+    assert client.patch(f'/api/admin/sources/{sid}/review',headers=adm).status_code==200
+    assert client.get(f'/api/admin/sources/{sid}',headers=h).status_code==403
+    assert client.patch(f'/api/admin/sources/{sid}/unpublish',headers=adm).json()['reviewed'] is False
+    assert client.post('/api/tutor',headers=h,json={'question':'Godavari'}).json()['mode']=='no_verified_sources'
+    assert client.patch(f'/api/admin/sources/{sid}',headers=adm,json={'title':'Revised source','body':'A revised educational text for review.'}).json()['reviewed'] is False
+    q=client.get('/api/questions?demo=true',headers=h).json()['questions'][0]
+    assert client.patch(f"/api/admin/questions/{q['id']}/review",headers=adm).status_code==422
+
+def test_signed_test_webhook_capture_refund_and_duplicate(client,monkeypatch):
+    from app import main,billing_ops
+    import hmac,hashlib,io
+    monkeypatch.setenv('RAZORPAY_KEY_ID','rzp_test_fake')
+    monkeypatch.setenv('RAZORPAY_KEY_SECRET','test-secret')
+    monkeypatch.setenv('RAZORPAY_WEBHOOK_SECRET','webhook-secret')
+    h=reg(client,'payer@example.com');other=reg(client,'other@example.com')
+    monkeypatch.setattr(main,'urlopen',lambda r,timeout:io.BytesIO(b'{"id":"order_Example"}'))
+    assert client.post('/api/billing/order',headers=h,json={'plan':'premium'}).status_code==200
+    payment={'id':'pay_Example','order_id':'order_Example','status':'captured','amount':14900,'currency':'INR'}
+    monkeypatch.setattr(billing_ops,'fetch_payment',lambda pid:payment)
+    def send(event,event_id,sig=None):
+        raw=json.dumps(event).encode()
+        return client.post('/api/billing/webhook',content=raw,headers={'X-Razorpay-Signature':sig or hmac.new(b'webhook-secret',raw,hashlib.sha256).hexdigest(),'X-Razorpay-Event-Id':event_id})
+    event={'event':'payment.captured','payload':{'payment':{'entity':payment}}}
+    assert send(event,'evt_1','bad').status_code==400
+    assert not client.get('/api/billing/status',headers=h).json()['active']
+    assert send(event,'evt_1').status_code==200
+    before=client.get('/api/billing/status',headers=h).json()
+    assert before['active'] and before['plan']=='premium'
+    assert send(event,'evt_1').json()['duplicate']
+    assert send(event,'evt_2').status_code==200
+    assert client.get('/api/billing/status',headers=h).json()==before
+    assert client.get('/api/billing/history',headers=other).json()==[]
+    payment.update(status='refunded',amount_refunded=14900)
+    assert send({'event':'refund.processed','payload':{'refund':{'entity':{'payment_id':'pay_Example'}}}},'evt_3').status_code==200
+    assert not client.get('/api/billing/status',headers=h).json()['active']
+
+def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch):
+    from app import recurring
+    import hmac,hashlib,time
+    h=reg(client,'subscriber@example.com');other=reg(client,'other@example.com')
+    assert client.post('/api/billing/recurring',headers=h,json={'plan':'premium'}).status_code==503
+    for key,value in {'RAZORPAY_KEY_ID':'rzp_test_fake','RAZORPAY_KEY_SECRET':'test-secret','RAZORPAY_WEBHOOK_SECRET':'webhook-secret','RAZORPAY_PREMIUM_PLAN_ID':'plan_Premium'}.items():monkeypatch.setenv(key,value)
+    provider={'id':'sub_Example','plan_id':'plan_Premium','status':'active'}
+    def fake(path,payload=None):
+        if path.startswith('plans/'):return {'id':'plan_Premium','period':'monthly','interval':1,'item':{'currency':'INR','amount':14900}}
+        if path=='subscriptions':return provider
+        if path.endswith('/cancel'):provider['status']='cancelled'
+        return provider
+    monkeypatch.setattr(recurring,'request_provider',fake)
+    monkeypatch.setattr(recurring,'fetch_payment',lambda pid:{'id':pid,'status':'captured','amount':14900,'currency':'INR'})
+    r=client.post('/api/billing/recurring',headers=h,json={'plan':'premium'})
+    assert r.status_code==200,r.text
+    assert not client.get('/api/billing/status',headers=h).json()['active']
+    assert client.post('/api/billing/recurring',headers=h,json={'plan':'premium'}).status_code==409
+    assert client.post('/api/billing/order',headers=h,json={'plan':'premium'}).status_code==409
+    assert client.post('/api/billing/recurring/sub_Example/cancel',headers=other).status_code==404
+    def charge(pid,end,event_id):
+        event={'event':'subscription.charged','payload':{'subscription':{'entity':{**provider,'current_end':end}},'payment':{'entity':{'id':pid}}}}
+        raw=json.dumps(event).encode()
+        return client.post('/api/billing/webhook',content=raw,headers={'X-Razorpay-Signature':hmac.new(b'webhook-secret',raw,hashlib.sha256).hexdigest(),'X-Razorpay-Event-Id':event_id})
+    now=int(time.time())
+    assert charge('pay_One',now+30*86400,'evt_sub1').status_code==200
+    first=client.get('/api/billing/status',headers=h).json()
+    assert first['active'] and first['plan']=='premium'
+    assert charge('pay_One',now+30*86400,'evt_sub1').json()['duplicate']
+    assert charge('pay_Two',now+60*86400,'evt_sub2').status_code==200
+    renewed=client.get('/api/billing/status',headers=h).json()
+    assert renewed['expires_at']>first['expires_at']
+    assert charge('pay_old',now+15*86400,'evt_old').status_code==200
+    assert client.get('/api/billing/status',headers=h).json()==renewed
+    assert client.post('/api/billing/recurring/sub_Example/cancel',headers=h).json()['status']=='cancelled'
+    assert client.get('/api/billing/status',headers=h).json()['active']
+    monkeypatch.setenv('RAZORPAY_KEY_ID','rzp_live_blocked')
+    assert client.post('/api/billing/recurring',headers=h,json={'plan':'premium'}).status_code==503
+
+def test_health_security_headers_and_body_limit(client):
+    health=client.get('/api/health')
+    assert health.status_code==200 and health.json()['release']=='0.5.0'
+    assert health.headers['x-content-type-options']=='nosniff'
+    assert health.headers['cache-control']=='no-store'
+    assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
+
+def test_reviewed_ai_provider_fallback_and_optional_email_gate(client,monkeypatch):
+    import app.main as main
+    from app.accounts import AccountVerification
+    from datetime import datetime
+    h=reg(client,'student@example.com');adm=reg(client,'admin@example.com')
+    s=client.post('/api/admin/sources',headers=adm,json={'title':'Godavari geography','body':'Godavari is a river flowing through the state of Maharashtra.'}).json()
+    client.patch(f"/api/admin/sources/{s['id']}/review",headers=adm)
+    monkeypatch.setenv('GEMINI_API_KEY','fake-test')
+    monkeypatch.setenv('OPENAI_API_KEY','fake-test')
+    providers=[]
+    def answer(provider,model,key,question,context,language):
+        providers.append(provider)
+        return 'Unverified answer [999999]' if provider=='gemini' else f'गोदावरी नदी [{s["id"]}]'
+    monkeypatch.setattr(main,'external_answer',answer)
+    r=client.post('/api/tutor',headers=h,json={'question':'Godavari geography','language':'mr'}).json()
+    assert providers==['gemini','openai'] and r['mode']=='openai' and r['citations'][0]['id']==s['id']
+    monkeypatch.setenv('REQUIRE_VERIFIED_EMAIL','true')
+    assert client.get('/api/questions?demo=true',headers=h).status_code==403
+    assert client.get('/api/account/status',headers=h).status_code==200
+    with SessionLocal() as db:
+        uid=db.query(User).filter_by(email='student@example.com').one().id
+        db.add(AccountVerification(user_id=uid,verified_at=datetime.utcnow()));db.commit()
+    assert client.get('/api/questions?demo=true',headers=h).status_code==200
