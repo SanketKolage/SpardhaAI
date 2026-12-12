@@ -30,3 +30,5 @@ with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as source:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(source.extractfile(member).read())
 print("Restored", len(members), "SpardhaAI source files")
+
+# Repository source import bootstrap trigger.
