@@ -1,0 +1,150 @@
+"""Persistent mock sessions, private content staging and auditable administration."""
+import json, hashlib, random
+from datetime import datetime, timedelta
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, UniqueConstraint, or_
+from pydantic import BaseModel, Field
+from fastapi import Depends, HTTPException
+from .main import (app, Base, engine, db_session, current_user, admin, User, Question,
+                   Attempt, Audit, public_question, QuestionInput, Source, Subscription)
+
+class MockSession(Base):
+    __tablename__='mock_sessions'
+    id=Column(Integer,primary_key=True)
+    user_id=Column(Integer,ForeignKey('users.id'),index=True,nullable=False)
+    snapshot=Column(Text,nullable=False)
+    exam=Column(String(64),nullable=False)
+    started=Column(DateTime,default=datetime.utcnow)
+    deadline=Column(DateTime,nullable=False)
+    submitted=Column(DateTime)
+    result=Column(Text)
+
+class ImportPage(Base):
+    __tablename__='import_pages'
+    id=Column(Integer,primary_key=True)
+    fingerprint=Column(String(64),unique=True,nullable=False)
+    source=Column(String(500),nullable=False)
+    exam=Column(String(64),nullable=False)
+    year=Column(String(12))
+    page=Column(Integer,nullable=False)
+    kind=Column(String(16),nullable=False)
+    method=Column(String(20),nullable=False)
+    text=Column(Text,nullable=False)
+    status=Column(String(20),default='pending',nullable=False)
+
+Base.metadata.create_all(engine)
+
+class StartMock(BaseModel):
+    exam:str=Field(default='All MPSC',max_length=64)
+    subject:str=Field(default='',max_length=64)
+    count:int=Field(default=20,ge=1,le=100)
+    demo:bool=False
+
+def eligible(db,exam='All MPSC',subject='',demo=False):
+    q=db.query(Question).filter(Question.source=='Original illustrative sample; not official' if demo else Question.reviewed.is_(True))
+    if exam!='All MPSC' and not demo:q=q.filter(Question.exam.in_([exam,'All MPSC']))
+    if subject:q=q.filter_by(subject=subject)
+    return q
+
+@app.post('/api/mocks')
+def start_mock(v:StartMock,u=Depends(current_user),db=Depends(db_session)):
+    rows=eligible(db,v.exam,v.subject,v.demo).all()
+    if not rows:raise HTTPException(404,'No eligible questions. Choose demo mode or wait for verified content.')
+    rows=random.sample(rows,min(len(rows),v.count))
+    snap=[dict(public_question(q),correct=q.correct,explanation_en=q.explanation_en,explanation_mr=q.explanation_mr) for q in rows]
+    now=datetime.utcnow();m=MockSession(user_id=u.id,exam=v.exam,snapshot=json.dumps(snap,ensure_ascii=False),started=now,deadline=now+timedelta(seconds=90*len(rows)))
+    db.add(m);db.commit()
+    return mock_public(m)
+
+def mock_public(m):
+    return {'id':m.id,'exam':m.exam,'deadline':m.deadline.isoformat()+'Z','submitted':bool(m.submitted),'questions':[{k:v for k,v in q.items() if k not in ('correct','explanation_en','explanation_mr')} for q in json.loads(m.snapshot)],'result':json.loads(m.result) if m.result else None}
+
+@app.get('/api/mocks')
+def mock_history(u=Depends(current_user),db=Depends(db_session)):
+    return [dict(id=m.id,exam=m.exam,deadline=m.deadline.isoformat()+'Z',submitted=bool(m.submitted),result=json.loads(m.result) if m.result else None) for m in db.query(MockSession).filter_by(user_id=u.id).order_by(MockSession.id.desc()).limit(50)]
+
+@app.get('/api/mocks/{mid}')
+def get_mock(mid:int,u=Depends(current_user),db=Depends(db_session)):
+    m=db.query(MockSession).filter_by(id=mid,user_id=u.id).first()
+    if not m:raise HTTPException(404,'Mock not found')
+    return mock_public(m)
+
+class SubmitMock(BaseModel):
+    answers:dict[int,int]=Field(default_factory=dict,max_length=100)
+
+@app.post('/api/mocks/{mid}/submit')
+def submit_mock(mid:int,v:SubmitMock,u=Depends(current_user),db=Depends(db_session)):
+    m=db.query(MockSession).filter_by(id=mid,user_id=u.id).with_for_update().first()
+    if not m:raise HTTPException(404,'Mock not found')
+    if m.result:return json.loads(m.result)
+    snap=json.loads(m.snapshot);ids={q['id'] for q in snap}
+    if any(i not in ids or a not in range(4) for i,a in v.answers.items()):raise HTTPException(422,'Invalid answer')
+    late=datetime.utcnow()>m.deadline
+    answers={} if late else v.answers
+    feedback={}
+    for q in snap:
+        sel=answers.get(q['id'])
+        if sel is None:continue
+        correct=sel==q['correct']
+        feedback[q['id']]={'correct':correct,'correct_index':q['correct'],'explanation_en':q['explanation_en'],'explanation_mr':q['explanation_mr']}
+        db.add(Attempt(user_id=u.id,question_id=q['id'],selected=sel,correct=correct))
+    correct=sum(f['correct'] for f in feedback.values())
+    result={'total':len(snap),'answered':len(feedback),'correct':correct,'score':correct,'expired':late,'feedback':feedback}
+    m.result=json.dumps(result,ensure_ascii=False);m.submitted=datetime.utcnow();db.commit();return result
+
+class PageInput(BaseModel):
+    source:str=Field(min_length=1,max_length=500)
+    exam:str=Field(min_length=1,max_length=64)
+    year:str|None=Field(default=None,max_length=12)
+    page:int=Field(ge=1)
+    kind:str=Field(pattern='^(paper|key)$')
+    method:str=Field(pattern='^(text|ocr_review|needs_ocr)$')
+    text:str=Field(max_length=30000)
+
+class PageBatch(BaseModel):
+    pages:list[PageInput]=Field(min_length=1,max_length=50)
+
+@app.post('/api/admin/import/pages')
+def import_pages(v:PageBatch,u=Depends(admin),db=Depends(db_session)):
+    inserted=0
+    for p in v.pages:
+        fingerprint=hashlib.sha256(f'{p.source}:{p.page}'.encode()).hexdigest()
+        old=db.query(ImportPage).filter_by(fingerprint=fingerprint).first()
+        if old:
+            if old.status=='pending' and old.method=='needs_ocr' and p.method!='needs_ocr':
+                old.text=p.text;old.method=p.method
+            continue
+        db.add(ImportPage(**p.model_dump(),fingerprint=fingerprint));inserted+=1
+    db.add(Audit(actor_id=u.id,action='import_pages',details=str(inserted)));db.commit()
+    return {'inserted':inserted,'received':len(v.pages)}
+
+@app.get('/api/admin/import/pages')
+def list_pages(offset:int=0,limit:int=25,u=Depends(admin),db=Depends(db_session)):
+    q=db.query(ImportPage)
+    return {'total':q.count(),'pages':[{'id':p.id,'source':p.source,'exam':p.exam,'year':p.year,'page':p.page,'kind':p.kind,'method':p.method,'text':p.text,'status':p.status} for p in q.order_by(ImportPage.exam,ImportPage.id).offset(max(0,offset)).limit(min(50,max(1,limit)))]}
+
+@app.patch('/api/admin/questions/{qid}')
+def edit_question(qid:int,v:QuestionInput,u=Depends(admin),db=Depends(db_session)):
+    q=db.get(Question,qid)
+    if not q:raise HTTPException(404,'Question missing')
+    for k,x in v.model_dump(exclude={'options'}).items():setattr(q,k,x)
+    q.options=json.dumps(v.options,ensure_ascii=False);q.reviewed=False
+    db.add(Audit(actor_id=u.id,action='edit_question_unpublish',details=str(qid)));db.commit()
+    return {'id':qid,'reviewed':False}
+
+@app.patch('/api/admin/questions/{qid}/unpublish')
+def unpublish(qid:int,u=Depends(admin),db=Depends(db_session)):
+    q=db.get(Question,qid)
+    if not q:raise HTTPException(404,'Question missing')
+    q.reviewed=False
+    # Even demos explicitly unpublished must not appear in demos.
+    if q.source=='Original illustrative sample; not official':q.source='Archived illustrative sample'
+    db.add(Audit(actor_id=u.id,action='unpublish_question',details=str(qid)));db.commit()
+    return {'id':qid,'reviewed':False}
+
+@app.get('/api/admin/subscriptions')
+def admin_subscriptions(u=Depends(admin),db=Depends(db_session)):
+    return [{'user_id':s.user_id,'plan':s.plan,'status':s.status,'expires_at':s.expires_at.isoformat() if s.expires_at else None} for s in db.query(Subscription).order_by(Subscription.id.desc()).limit(100)]
+
+@app.get('/api/admin/audit')
+def audit(u=Depends(admin),db=Depends(db_session)):
+    return [{'actor_id':x.actor_id,'action':x.action,'details':x.details,'created_at':x.created_at.isoformat()} for x in db.query(Audit).order_by(Audit.id.desc()).limit(100)]

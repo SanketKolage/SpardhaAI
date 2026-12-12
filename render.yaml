@@ -26,3 +26,4 @@ databases:
     region: singapore
     databaseName: spardhaai
     user: spardhaai
+
