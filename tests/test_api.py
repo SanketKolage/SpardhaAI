@@ -172,3 +172,17 @@ def test_optional_vector_index_uses_only_reviewed_sources(client,monkeypatch):
     from app.main import retrieve
     with SessionLocal() as db:
         assert retrieve('अन्य शब्द',db)[0].id==source['id']
+
+def test_short_lived_write_only_ingestion(client,monkeypatch):
+    import time
+    page={'source':'MPSC sample.pdf','exam':'MPSC','year':'2025','page':1,'kind':'paper','method':'text','text':'Unverified'}
+    assert client.post('/api/import-setup',json={'pages':[page]}).status_code==404
+    monkeypatch.setenv('INGEST_SETUP_TOKEN','t'*40)
+    monkeypatch.setenv('INGEST_SETUP_EXPIRES',str(time.time()+60))
+    assert client.post('/api/import-setup',json={'pages':[page]}).status_code==403
+    h={'X-Ingest-Token':'t'*40}
+    assert client.post('/api/import-setup',headers=h,json={'pages':[page]}).json()['pages_inserted']==1
+    assert client.post('/api/import-setup',headers=h,json={'pages':[page]}).json()['pages_inserted']==0
+    assert client.get('/api/admin/import/pages',headers=h).status_code==401
+    monkeypatch.setenv('INGEST_SETUP_EXPIRES','0')
+    assert client.post('/api/import-setup',headers=h,json={'pages':[page]}).status_code==404

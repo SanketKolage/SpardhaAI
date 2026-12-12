@@ -100,7 +100,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 Base.metadata.create_all(engine)
-app=FastAPI(title='SpardhaAI API',version='0.4.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.4.1',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','PATCH','DELETE'],allow_headers=['Authorization','Content-Type'])
 
@@ -108,6 +108,7 @@ app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','PO
 rate=defaultdict(list)
 @app.middleware('http')
 async def limit(request:Request,call_next):
+    if request.url.path.startswith('/api/') and int(request.headers.get('content-length','0') or '0')>8_000_000:return Response('Request too large',status_code=413)
     if request.url.path.startswith(('/api/auth','/api/tutor','/api/billing')):
         ip=request.client.host if request.client else 'unknown'
         now=time.monotonic()
@@ -383,8 +384,8 @@ def billing_status(u:User=Depends(current_user),db:Session=Depends(db_session)):
     active=bool(s and s.status=='active' and s.expires_at and s.expires_at>datetime.utcnow())
     return {'plan':s.plan if active else 'free','active':active,'expires_at':s.expires_at.isoformat() if active else None,'mode':'test'}
 @app.get('/api/health')
-def health():return {'status':'ok','release':'0.4.0','payment_mode':'test_only'}
-from . import features, rag
+def health():return {'status':'ok','release':'0.4.1','payment_mode':'test_only'}
+from . import features, rag, import_setup
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')
 def index():return FileResponse(ROOT/'static'/'index.html')
