@@ -100,7 +100,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 Base.metadata.create_all(engine)
-app=FastAPI(title='SpardhaAI API',version='0.3.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.3.1',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','PATCH','DELETE'],allow_headers=['Authorization','Content-Type'])
 
@@ -373,7 +373,7 @@ def billing_status(u:User=Depends(current_user),db:Session=Depends(db_session)):
     active=bool(s and s.status=='active' and s.expires_at and s.expires_at>datetime.utcnow())
     return {'plan':s.plan if active else 'free','active':active,'expires_at':s.expires_at.isoformat() if active else None,'mode':'test'}
 @app.get('/api/health')
-def health():return {'status':'ok','release':'0.3.0','payment_mode':'test_only'}
+def health():return {'status':'ok','release':'0.3.1','payment_mode':'test_only'}
 from . import features
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')

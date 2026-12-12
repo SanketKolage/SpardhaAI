@@ -66,7 +66,7 @@ def mock_history(u=Depends(current_user),db=Depends(db_session)):
 def get_mock(mid:int,u=Depends(current_user),db=Depends(db_session)):
     m=db.query(MockSession).filter_by(id=mid,user_id=u.id).first()
     if not m:raise HTTPException(404,'Mock not found')
-    return mock_public(m)
+    return dict(mock_public(m),answers={a.question_id:a.selected for a in db.query(MockAnswer).filter_by(mock_id=mid)})
 
 class SubmitMock(BaseModel):
     answers:dict[int,int]=Field(default_factory=dict,max_length=100)
@@ -79,7 +79,8 @@ def submit_mock(mid:int,v:SubmitMock,u=Depends(current_user),db=Depends(db_sessi
     snap=json.loads(m.snapshot);ids={q['id'] for q in snap}
     if any(i not in ids or a not in range(4) for i,a in v.answers.items()):raise HTTPException(422,'Invalid answer')
     late=datetime.utcnow()>m.deadline
-    answers={} if late else v.answers
+    answers={a.question_id:a.selected for a in db.query(MockAnswer).filter_by(mock_id=mid)}
+    if not late:answers.update(v.answers)
     feedback={}
     for q in snap:
         sel=answers.get(q['id'])
@@ -148,3 +149,55 @@ def admin_subscriptions(u=Depends(admin),db=Depends(db_session)):
 @app.get('/api/admin/audit')
 def audit(u=Depends(admin),db=Depends(db_session)):
     return [{'actor_id':x.actor_id,'action':x.action,'details':x.details,'created_at':x.created_at.isoformat()} for x in db.query(Audit).order_by(Audit.id.desc()).limit(100)]
+
+# A one-time enrollment flow for free hosts with no interactive server shell.
+import os,hmac
+from sqlalchemy.exc import IntegrityError
+
+class OwnerEnrollment(Base):
+    __tablename__='owner_enrollment'
+    id=Column(Integer,primary_key=True)
+    user_id=Column(Integer,ForeignKey('users.id'),nullable=False)
+    created_at=Column(DateTime,default=datetime.utcnow)
+
+class OwnerClaim(BaseModel):
+    code:str=Field(min_length=32,max_length=256)
+
+@app.post('/api/auth/claim-owner')
+def claim_owner(v:OwnerClaim,u=Depends(current_user),db=Depends(db_session)):
+    expected=os.getenv('OWNER_SETUP_TOKEN','')
+    email=os.getenv('OWNER_EMAIL','').strip().lower()
+    if not expected or len(expected)<32 or not email:raise HTTPException(404,'Owner enrollment disabled')
+    if u.email!=email or not hmac.compare_digest(expected,v.code):raise HTTPException(403,'Owner enrollment denied')
+    if db.get(OwnerEnrollment,1) or db.query(User).filter_by(is_admin=True).first():raise HTTPException(409,'Owner already enrolled')
+    db.add(OwnerEnrollment(id=1,user_id=u.id));u.is_admin=True
+    db.add(Audit(actor_id=u.id,action='owner_enrollment',details=''))
+    try:db.commit()
+    except IntegrityError:
+        db.rollback();raise HTTPException(409,'Owner already enrolled')
+    return {'is_admin':True}
+
+class MockAnswer(Base):
+    __tablename__='mock_answers'
+    id=Column(Integer,primary_key=True)
+    mock_id=Column(Integer,ForeignKey('mock_sessions.id'),index=True,nullable=False)
+    question_id=Column(Integer,nullable=False)
+    selected=Column(Integer,nullable=False)
+    __table_args__=(UniqueConstraint('mock_id','question_id'),)
+
+class SaveMockAnswer(BaseModel):
+    question_id:int
+    selected:int=Field(ge=0,le=3)
+
+@app.post('/api/mocks/{mid}/answer')
+def save_mock_answer(mid:int,v:SaveMockAnswer,u=Depends(current_user),db=Depends(db_session)):
+    m=db.query(MockSession).filter_by(id=mid,user_id=u.id).with_for_update().first()
+    if not m:raise HTTPException(404,'Mock not found')
+    if m.submitted or datetime.utcnow()>m.deadline:raise HTTPException(409,'Mock is closed')
+    if v.question_id not in {q['id'] for q in json.loads(m.snapshot)}:raise HTTPException(422,'Invalid question')
+    a=db.query(MockAnswer).filter_by(mock_id=mid,question_id=v.question_id).first()
+    if a:a.selected=v.selected
+    else:db.add(MockAnswer(mock_id=mid,question_id=v.question_id,selected=v.selected))
+    db.commit();return {'saved':True}
+
+Base.metadata.create_all(engine)

@@ -8,6 +8,8 @@ import json
 import pytest
 @pytest.fixture(autouse=True)
 def fresh():
+    from app.main import rate
+    rate.clear()
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
@@ -101,3 +103,44 @@ def test_private_import_and_dedup(client):
     result=client.get('/api/admin/import/pages',headers=adm).json()
     assert result['total']==1 and result['pages'][0]['method']=='ocr_review'
     assert client.get('/api/questions',headers=h).json()['questions']==[]
+
+def test_owner_claim_and_saved_mock(client,monkeypatch):
+    from app.features import MockSession
+    from datetime import datetime,timedelta
+    h=reg(client,'owner@example.com')
+    assert client.post('/api/auth/claim-owner',headers=h,json={'code':'a'*40}).status_code==404
+    monkeypatch.setenv('OWNER_EMAIL','owner@example.com')
+    monkeypatch.setenv('OWNER_SETUP_TOKEN','a'*40)
+    assert client.post('/api/auth/claim-owner',headers=h,json={'code':'b'*40}).status_code==403
+    assert client.post('/api/auth/claim-owner',headers=h,json={'code':'a'*40}).json()['is_admin']
+    assert client.post('/api/auth/claim-owner',headers=h,json={'code':'a'*40}).status_code==409
+    m=client.post('/api/mocks',headers=h,json={'demo':True,'count':2}).json()
+    q=m['questions'][0]['id']
+    assert client.post(f"/api/mocks/{m['id']}/answer",headers=h,json={'question_id':q,'selected':2}).json()['saved']
+    assert client.get(f"/api/mocks/{m['id']}",headers=h).json()['answers']=={str(q):2}
+    with SessionLocal() as db:
+        db.get(MockSession,m['id']).deadline=datetime.utcnow()-timedelta(seconds=1);db.commit()
+    assert client.post(f"/api/mocks/{m['id']}/submit",headers=h,json={'answers':{}}).json()['answered']==1
+
+def test_test_order_captured_payment_and_replay(client,monkeypatch):
+    import importlib,io,hashlib,hmac
+    main=importlib.import_module('app.main')
+    monkeypatch.setenv('RAZORPAY_KEY_ID','rzp_test_fake')
+    monkeypatch.setenv('RAZORPAY_KEY_SECRET','test-secret')
+    h=reg(client,'payer@example.com');other=reg(client,'other@example.com')
+    calls=[]
+    def fake(req,timeout):
+        if req.full_url.endswith('/orders'):
+            calls.append(1)
+            return io.BytesIO(json.dumps({'id':'order_Test'+str(len(calls))}).encode())
+        return io.BytesIO(json.dumps({'id':'pay_Test','order_id':'order_Test1','status':'captured','amount':14900,'currency':'INR'}).encode())
+    monkeypatch.setattr(main,'urlopen',fake)
+    assert client.post('/api/billing/order',headers=h,json={'plan':'premium'}).json()['amount']==14900
+    data={'order_id':'order_Test1','payment_id':'pay_Test','signature':hmac.new(b'test-secret',b'order_Test1|pay_Test',hashlib.sha256).hexdigest()}
+    assert client.post('/api/billing/verify',headers=other,json=data).status_code==404
+    result=client.post('/api/billing/verify',headers=h,json=data)
+    assert result.status_code==200,result.text
+    assert result.json()['plan']=='premium'
+    assert client.post('/api/billing/verify',headers=h,json=data).json()==result.json()
+    assert client.post('/api/billing/order',headers=h,json={'plan':'pro'}).status_code==200
+    assert client.get('/api/billing/status',headers=h).json()['plan']=='premium'

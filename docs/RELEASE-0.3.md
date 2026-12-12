@@ -9,3 +9,7 @@
 - Browser session bearer tokens, scrypt, role checks, request throttling and security headers. Email verification/reset, external security audit, stronger distributed rate limiting and backups still needed before commercial launch.
 - To stage PDFs locally: install PyMuPDF, Tesseract with Marathi and English language data; run scripts/ingest.py ARCHIVE --db pyq.sqlite --limit 10000; then scripts/export_pages.py pyq.sqlite private-pages.json. Add --ocr for OCR. Import JSON in admin UI. Keep private content off GitHub. No content is automatically approved. Match answer booklet and final key and verify translations before publishing.
 - Owner must configure AI provider keys, test Razorpay keys, verified administrator account, and review content. Live keys are rejected.
+
+## 0.3.1
+Server-side mock answer autosave and resume; on timeout, only answers saved before the server deadline are graded.
+For free hosting without a shell, configure OWNER_EMAIL to your account email and OWNER_SETUP_TOKEN to a freshly generated random 32+ character token in the Render Environment dashboard. Register/sign in to the matching account, expand Owner setup on the dashboard and enter the token yourself. Enrollment is disabled without both environment variables, only succeeds once, and requires no existing administrator. Remove the setup token after using it. Never commit it or send it by chat.
