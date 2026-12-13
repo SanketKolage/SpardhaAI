@@ -141,6 +141,8 @@ with tempfile.TemporaryDirectory() as d:
             expect(page.get_by_role('heading',name='Your results')).to_be_visible()
             print('PASS private catalog, staging, explicit owner approval and real-mode year-filtered student practice')
 
+            page.get_by_role('button',name='New session',exact=True).click()
+            expect(page.locator('#demoFilter')).to_be_visible()
             page.set_viewport_size({'width':390,'height':844})
             page.locator('.mobilehead select').select_option('practice')
             page.locator('.lang').filter(has_text='मराठी').click()
