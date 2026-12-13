@@ -2,7 +2,7 @@
 
 An independently deployable **Marathi + English MPSC preparation beta**. No ChatGPT hosting dependency. Built with FastAPI, SQLAlchemy, vanilla JavaScript and CSS; works without a paid frontend build service.
 
-**Current state (0.9.0):** production-oriented beta. The UI and APIs support reviewed real content and explicitly opt-in illustrative practice. NOT yet suitable for paid students. See [launch checklist](docs/LAUNCH.md).
+**Current state (0.9.1):** production-oriented beta. The UI and APIs support reviewed real content and explicitly opt-in illustrative practice. NOT yet suitable for paid students. See [launch checklist](docs/LAUNCH.md).
 
 ## Run locally (Python 3.11+)
 
