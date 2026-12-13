@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as d:
             nav('AI Tutor')
             page.locator('#question').fill('What is the Godavari river?')
             page.get_by_role('button',name='Send').click()
-            expect(page.locator('.bubble').last).to_contain_text('No reviewed reference')
+            expect(page.locator('.bubble').last).to_contain_text('No sufficiently relevant reviewed reference')
             print('PASS tutor fails closed without verified sources')
             nav('Subscription')
             expect(page.get_by_role('heading',name='Choose your learning plan')).to_be_visible()

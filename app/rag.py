@@ -1,11 +1,12 @@
-"""Optional OpenAI embeddings with reviewed-only lexical/vector fusion.
-Disabled unless explicitly enabled by the owner; no requests made with no key.
-"""
+"""Review-gated local hybrid retrieval; remote embeddings are optional and off by default."""
 import hashlib,json,os,math
+from types import SimpleNamespace
 from urllib.request import Request,urlopen
 from sqlalchemy import Column,String,Text
 from fastapi import Depends,HTTPException
-from .main import Base,engine,app,admin,db_session,Source,Question
+from .main import Base,engine,app,admin,current_user,db_session,Source,Question
+from .local_rag import rank,features,passages
+
 class Embedding(Base):
     __tablename__='rag_embeddings'
     fingerprint=Column(String(64),primary_key=True)
@@ -14,12 +15,13 @@ class Embedding(Base):
     vector=Column(Text,nullable=False)
 Base.metadata.create_all(engine)
 
-def enabled():return os.getenv('ENABLE_VECTOR_RAG','').lower()=='true' and bool(os.getenv('OPENAI_API_KEY'))
+def remote_allowed():return os.getenv('ALLOW_BILLABLE_AI','').lower()=='true'
+def enabled():return remote_allowed() and os.getenv('ENABLE_VECTOR_RAG','').lower()=='true' and bool(os.getenv('OPENAI_API_KEY'))
 def model():return os.getenv('OPENAI_EMBEDDING_MODEL','text-embedding-3-small')
 def fingerprint(s):return hashlib.sha256((model()+'\0'+str(s.id)+'\0'+s.title+'\0'+s.body).encode()).hexdigest()
 def embed(texts):
     key=os.getenv('OPENAI_API_KEY')
-    if not enabled():raise RuntimeError('Vector retrieval disabled')
+    if not enabled():raise RuntimeError('Remote vector retrieval disabled')
     req=Request('https://api.openai.com/v1/embeddings',data=json.dumps({'model':model(),'input':[t[:8000] for t in texts],'encoding_format':'float'}).encode(),headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},method='POST')
     with urlopen(req,timeout=20) as response:data=json.load(response)
     result=[x['embedding'] for x in sorted(data['data'],key=lambda x:x['index'])]
@@ -27,10 +29,20 @@ def embed(texts):
     return result
 
 def reviewed_docs(db):
-    from types import SimpleNamespace
-    for s in db.query(Source).filter_by(reviewed=True).yield_per(100):yield s
-    for q in db.query(Question).filter_by(reviewed=True).yield_per(100):
-        yield SimpleNamespace(id='q'+str(q.id),title=q.en,body=q.en+'\n'+q.mr+'\n'+q.explanation_en+'\n'+q.explanation_mr+'\nSource: '+q.source,url='')
+    for s in db.query(Source).filter_by(reviewed=True).order_by(Source.id).yield_per(100):
+        yield SimpleNamespace(id=s.id,title=s.title,body=s.body,url=s.url,kind='source',source_reference=s.url or s.title)
+    for q in db.query(Question).filter_by(reviewed=True).order_by(Question.id).yield_per(100):
+        if q.source in ('Original illustrative sample; not official','Archived illustrative sample'):continue
+        try:
+            opts=json.loads(q.options)
+            if not isinstance(opts,list) or len(opts)!=4 or not all(isinstance(o,str) for o in opts) or not 0<=q.correct<4:continue
+        except (TypeError,ValueError):continue
+        label=opts[q.correct]
+        # Keep each language and source provenance, not private raw OCR rows.
+        # Answer label is used by offline exact matching only.
+        body='\n'.join([q.en,q.mr,q.explanation_en,q.explanation_mr])
+        yield SimpleNamespace(id='q'+str(q.id),title=q.en,body=body,url='',kind='question',source_reference=q.source,
+            stem_en=q.en,stem_mr=q.mr,correct_option=q.correct,answer_label=label,explanation_en=q.explanation_en,explanation_mr=q.explanation_mr)
 
 def vector_rank(query,docs,db):
     if not enabled():return []
@@ -43,21 +55,54 @@ def vector_rank(query,docs,db):
         for e in rows:
             other=json.loads(e.vector)
             if len(other)!=len(vector):continue
-            den=norm*math.sqrt(sum(x*x for x in other))
+            den=norm*math.sqrt(sum(x*x for x in other)) if norm else 0
             similarity=sum(x*y for x,y in zip(vector,other))/den if den else 0
             if similarity>=0.53:scored.append((similarity,keyed[e.fingerprint]))
         return [s for _,s in sorted(scored,key=lambda x:x[0],reverse=True)[:8]]
     except Exception as e:
-        print('Vector retrieval fallback',type(e).__name__)
+        print('Remote vector retrieval fallback',type(e).__name__)
         return []
 
+def retrieve_hits(query,db):
+    # Do not allow remote similarity alone to bypass the local evidence gate.
+    hits=rank(query,reviewed_docs(db),limit=8)
+    if enabled() and hits and not any(h.exact_question for h in hits):
+        remote=vector_rank(query,[h.doc for h in hits],db)
+        order={str(s.id):i for i,s in enumerate(remote)}
+        hits=sorted(enumerate(hits),key=lambda p:(not p[1].exact_question,-p[1].coverage,-(1/(20+p[0])+(1/(20+order[str(p[1].doc.id)]) if str(p[1].doc.id) in order else 0))))
+        hits=[h for _,h in hits]
+    # Include all reviewed exact matches within the ranked evidence, to flag
+    # conflicting recorded answers; otherwise only the four top references.
+    exact=[h for h in hits if h.exact_question]
+    return exact if exact else hits[:4]
+
+@app.get('/api/tutor/status')
+def tutor_status(u=Depends(current_user),db=Depends(db_session)):
+    eligible=sum(1 for _ in reviewed_docs(db))
+    return {'mode':'local_hybrid','retrieval':'bm25_sparse_char_cosine_rrf','eligible_reviewed_documents':eligible,
+            'external_generation_enabled':remote_allowed() and bool(os.getenv('GEMINI_API_KEY') or os.getenv('OPENAI_API_KEY')),
+            'external_embeddings_enabled':enabled(),'generative_model_in_local_mode':False}
+
 @app.post('/api/admin/rag/index')
-def index_rag(limit:int=20,u=Depends(admin),db=Depends(db_session)):
-    if not enabled():raise HTTPException(503,'Vector retrieval not enabled or keys unavailable')
+def index_rag(limit:int=20,remote:bool=False,u=Depends(admin),db=Depends(db_session)):
+    cap=min(max(limit,1),50)
+    if not remote:
+        # Local retrieval computes on demand; warming is not required for
+        # correctness. Cache is bounded and content-addressed in process.
+        count=0
+        for s in reviewed_docs(db):
+            for p in passages(s.body):features(p)
+            count+=1
+            if count>=cap:break
+        return {'indexed':count,'mode':'local_cache_warm','external_calls':0}
+    if not enabled():raise HTTPException(503,'Remote vector retrieval not enabled or keys unavailable')
     existing={x[0] for x in db.query(Embedding.fingerprint)}
-    batch=[s for s in reviewed_docs(db) if fingerprint(s) not in existing][:min(max(limit,1),50)]
-    if not batch:return {'indexed':0}
+    batch=[]
+    for s in reviewed_docs(db):
+        if fingerprint(s) not in existing:batch.append(s)
+        if len(batch)>=cap:break
+    if not batch:return {'indexed':0,'mode':'remote_optional'}
     try:vectors=embed([s.title+'\n'+s.body for s in batch])
     except Exception:raise HTTPException(502,'Embedding provider unavailable')
     for s,v in zip(batch,vectors):db.add(Embedding(fingerprint=fingerprint(s),source_id=str(s.id),model=model(),vector=json.dumps(v)))
-    db.commit();return {'indexed':len(batch)}
+    db.commit();return {'indexed':len(batch),'mode':'remote_optional'}

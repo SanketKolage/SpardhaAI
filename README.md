@@ -2,7 +2,7 @@
 
 An independently deployable **Marathi + English MPSC preparation beta**. No ChatGPT hosting dependency. Built with FastAPI, SQLAlchemy, vanilla JavaScript and CSS; works without a paid frontend build service.
 
-**Current state:** development/beta. The UI and APIs work with illustrative questions. NOT yet suitable for paid students. See [launch checklist](docs/LAUNCH.md).
+**Current state:** development/beta. The UI and APIs support reviewed real content and explicitly opt-in illustrative practice. NOT yet suitable for paid students. See [launch checklist](docs/LAUNCH.md).
 
 ## Run locally (Python 3.11+)
 
@@ -23,7 +23,7 @@ Environment variables in `.env` must be exported by your shell or loaded by your
 
 - Auth: 7-day signed JWT, scrypt-hashed passwords, server-enforced admin roles (grant only via trusted server shell after verifying ownership).
 - Learning: Student-owned attempts and study plan, server-verified MCQ scoring and analytics.
-- Tutor: Only approved source excerpts; Gemini first, OpenAI fallback. If no sources are reviewed, answer clearly states it cannot verify. Configured API calls incur potential usage charges.
+- Tutor: Default: CPU-only bilingual BM25 + sparse hashed character-vector similarity, rank fusion, reviewed source citations, exact reviewed MCQ answers, and evidence-aware abstention. No API keys or model weights required. External Gemini/OpenAI generation and optional remote embeddings remain off unless the owner explicitly enables ALLOW_BILLABLE_AI=true. See [release 0.7](docs/RELEASE-0.7.md).
 - Question bank: Explicit review gate, source field, bilingual question text, admin-only content creation/review API.
 - Billing: Razorpay **TEST-only** orders; strict rzp_test key check, payment signature and captured payment status checked on server. No live keys or automatic renewals. Existing account access is currently free; premium entitlement gates are not yet deployed.
 - Audit: Admin content operations logged.

@@ -3,3 +3,5 @@
 .quiz-layout{grid-template-columns:minmax(0,2fr) minmax(230px,1fr)}
 button:disabled{opacity:.55;cursor:not-allowed}.task{flex-wrap:wrap;overflow-wrap:anywhere}.task span,.task strong,pre{min-width:0;overflow-wrap:anywhere}pre{word-break:break-word;max-width:100%}.price-card .btn+.btn{margin-top:0}
 @media(max-width:720px){.quiz-layout{grid-template-columns:1fr!important}.row,.flex{flex-wrap:wrap}.task{gap:8px}.card{padding:18px}.chatinput{flex-wrap:wrap}.chatinput input{min-width:0}.authbox{padding:24px}.mobilehead .brand{font-size:19px}}
+
+.bubble{white-space:pre-wrap;overflow-wrap:anywhere}

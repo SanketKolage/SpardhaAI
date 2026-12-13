@@ -48,7 +48,7 @@ def test_plan_and_source_review(client):
     assert r.status_code==200
     assert client.post('/api/tutor',json={'question':'What is Godavari?'},headers=h).json()['mode']=='no_verified_sources'
     sid=r.json()['id'];client.patch(f'/api/admin/sources/{sid}/review',headers=adm)
-    assert client.post('/api/tutor',json={'question':'What is Godavari?'},headers=h).json()['mode']=='source_excerpt'
+    assert client.post('/api/tutor',json={'question':'What is Godavari?'},headers=h).json()['mode']=='local_source_excerpt'
 
 def test_billing_disabled_without_credentials(client):
     h=reg(client,'billing@example.com')
@@ -156,22 +156,25 @@ def test_candidate_review_queue_and_vector_disabled(client):
     assert x.status_code==200 and x.json()['reviewed'] is False
     assert client.get('/api/questions?exam=Group%20C',headers=h).json()['questions']==[]
     assert client.get('/api/admin/import/candidates',headers=adm).json()['total']==0
-    assert client.post('/api/admin/rag/index',headers=adm).status_code==503
+    assert client.post('/api/admin/rag/index?remote=true',headers=adm).status_code==503
+    assert client.post('/api/admin/rag/index',headers=adm).json()['external_calls']==0
 
 def test_optional_vector_index_uses_only_reviewed_sources(client,monkeypatch):
     import app.rag as rag
     h=reg(client,'student@example.com');adm=reg(client,'admin@example.com')
     monkeypatch.setenv('ENABLE_VECTOR_RAG','true')
+    monkeypatch.setenv('ALLOW_BILLABLE_AI','true')
     monkeypatch.setenv('OPENAI_API_KEY','fake-for-test')
     monkeypatch.setattr(rag,'embed',lambda texts:[[1.0,0.0] for _ in texts])
     source=client.post('/api/admin/sources',headers=adm,json={'title':'River geography','body':'The Godavari is a major river of Maharashtra.'}).json()
-    assert client.post('/api/admin/rag/index',headers=adm).json()['indexed']==0
+    assert client.post('/api/admin/rag/index?remote=true',headers=adm).json()['indexed']==0
     client.patch('/api/admin/sources/'+str(source['id'])+'/review',headers=adm)
-    assert client.post('/api/admin/rag/index',headers=adm).json()['indexed']==1
-    assert client.post('/api/admin/rag/index',headers=adm).json()['indexed']==0
+    assert client.post('/api/admin/rag/index?remote=true',headers=adm).json()['indexed']==1
+    assert client.post('/api/admin/rag/index?remote=true',headers=adm).json()['indexed']==0
     from app.main import retrieve
     with SessionLocal() as db:
-        assert retrieve('अन्य शब्द',db)[0].id==source['id']
+        assert retrieve('अन्य शब्द',db)==[]
+        assert retrieve('गोदावरी',db)[0].id==source['id']
 
 def test_short_lived_write_only_ingestion(client,monkeypatch):
     import time
@@ -327,7 +330,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.6.1'
+    assert health.status_code==200 and health.json()['release']=='0.7.0'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -339,6 +342,7 @@ def test_reviewed_ai_provider_fallback_and_optional_email_gate(client,monkeypatc
     h=reg(client,'student@example.com');adm=reg(client,'admin@example.com')
     s=client.post('/api/admin/sources',headers=adm,json={'title':'Godavari geography','body':'Godavari is a river flowing through the state of Maharashtra.'}).json()
     client.patch(f"/api/admin/sources/{s['id']}/review",headers=adm)
+    monkeypatch.setenv('ALLOW_BILLABLE_AI','true')
     monkeypatch.setenv('GEMINI_API_KEY','fake-test')
     monkeypatch.setenv('OPENAI_API_KEY','fake-test')
     providers=[]
@@ -346,7 +350,7 @@ def test_reviewed_ai_provider_fallback_and_optional_email_gate(client,monkeypatc
         providers.append(provider)
         return 'Unverified answer [999999]' if provider=='gemini' else f'गोदावरी नदी [{s["id"]}]'
     monkeypatch.setattr(main,'external_answer',answer)
-    r=client.post('/api/tutor',headers=h,json={'question':'Godavari geography','language':'mr'}).json()
+    r=client.post('/api/tutor',headers=h,json={'question':'Godavari river','language':'mr'}).json()
     assert providers==['gemini','openai'] and r['mode']=='openai' and r['citations'][0]['id']==s['id']
     monkeypatch.setenv('REQUIRE_VERIFIED_EMAIL','true')
     assert client.get('/api/questions?demo=true',headers=h).status_code==403
@@ -355,3 +359,64 @@ def test_reviewed_ai_provider_fallback_and_optional_email_gate(client,monkeypatc
         uid=db.query(User).filter_by(email='student@example.com').one().id
         db.add(AccountVerification(user_id=uid,verified_at=datetime.utcnow()));db.commit()
     assert client.get('/api/questions?demo=true',headers=h).status_code==200
+
+
+def test_local_tutor_zero_external_calls_and_review_gates(client,monkeypatch):
+    import app.main as main
+    import app.rag as rag
+    from app.main import Source
+    monkeypatch.delenv('ALLOW_BILLABLE_AI',raising=False)
+    monkeypatch.setenv('GEMINI_API_KEY','do-not-use')
+    monkeypatch.setenv('OPENAI_API_KEY','do-not-use')
+    monkeypatch.setenv('ENABLE_VECTOR_RAG','true')
+    def unexpected(*args,**kwargs):raise AssertionError("external AI called")
+    monkeypatch.setattr(main,'external_answer',unexpected)
+    monkeypatch.setattr(rag,'embed',unexpected)
+    h=reg(client,'student@example.com');adm=reg(client,'admin@example.com')
+    with SessionLocal() as db:
+        visible=Source(title='River geography',body='गोदावरी नदी महाराष्ट्रातून वाहते. Godavari is a river in Maharashtra.',reviewed=True,url='https://example.org/river')
+        hidden=Source(title='Draft secret',body='Godavari private OCR draft: SHOULD NEVER LEAK.',reviewed=False)
+        db.add_all([visible,hidden]);db.commit();vid=visible.id
+    status=client.get('/api/tutor/status',headers=h).json()
+    assert status['eligible_reviewed_documents']==1
+    assert not status['external_generation_enabled'] and not status['external_embeddings_enabled']
+    assert client.get('/api/tutor/status').status_code==401
+    assert client.post('/api/admin/rag/index',headers=h).status_code==403
+    assert client.post('/api/admin/rag/index?remote=true',headers=adm).status_code==503
+    for question,language in [('Godavari river','en'),('गोदावरी नदी','mr')]:
+        d=client.post('/api/tutor',headers=h,json={'question':question,'language':language}).json()
+        assert d['mode']=='local_source_excerpt' and d['citations'][0]['id']==vid
+        assert 'SHOULD NEVER LEAK' not in str(d)
+    assert client.post('/api/tutor',headers=h,json={'question':'capital of Mars'}).json()['mode']=='no_verified_sources'
+    # Cache warming cannot resurrect a source whose approval is revoked.
+    assert client.post('/api/admin/rag/index',headers=adm).json()['indexed']==1
+    with SessionLocal() as db:
+        db.get(Source,vid).reviewed=False;db.commit()
+    assert client.post('/api/tutor',headers=h,json={'question':'Godavari river'}).json()['mode']=='no_verified_sources'
+
+def test_exact_question_answers_and_contradictions(client):
+    h=reg(client,'student@example.com')
+    with SessionLocal() as db:
+        q=Question(subject='Math',exam='Group C',en='What is 5 + 3?',mr='५ + ३ किती?',options=json.dumps(['2','8','15','6']),correct=1,explanation_en='Reviewed answer key records 8.',explanation_mr='उत्तरतालिकेत ८ आहे.',source='Reviewed fixture key',reviewed=True)
+        db.add(q);db.commit()
+    answer=client.post('/api/tutor',headers=h,json={'question':'What is 5 + 3?'}).json()
+    assert answer['mode']=='local_exact_question' and 'option 2: 8' in answer['answer']
+    assert answer['citations'][0]['source_reference']=='Reviewed fixture key'
+    answer=client.post('/api/tutor',headers=h,json={'question':'५ + ३ किती?','language':'mr'}).json()
+    assert answer['mode']=='local_exact_question' and 'पर्याय 2: 8' in answer['answer']
+    different=client.post('/api/tutor',headers=h,json={'question':'What is 5 - 3?'}).json()
+    assert different['mode']!='local_exact_question'
+    with SessionLocal() as db:
+        db.add(Question(subject=q.subject,exam=q.exam,en=q.en,mr=q.mr,options=q.options,correct=0,explanation_en='Conflicting fixture',explanation_mr='विरोधी उत्तर',source='Conflicting fixture key',reviewed=True));db.commit()
+    assert client.post('/api/tutor',headers=h,json={'question':'What is 5 + 3?'}).json()['mode']=='conflicting_sources'
+
+def test_local_hybrid_relevance_and_bilingual_aliases():
+    from app.local_rag import rank,words,vector,cosine
+    from types import SimpleNamespace
+    d=SimpleNamespace(id=1,title='Godavari',body='The Godavari river flows through Maharashtra.')
+    unrelated=SimpleNamespace(id=2,title='Plants',body='Plants use sunlight and water to make food.')
+    assert words('महाराष्ट्राची नदी')==['महाराष्ट्राची','नदी']
+    assert rank('गोदावरी नदी',[unrelated,d])[0].doc.id==1
+    assert rank('Godavri river',[unrelated,d])[0].doc.id==1
+    assert rank('quantum Mars capital',[unrelated,d])==[]
+    assert cosine(vector(['godavari']),vector(['godavari']))>0.999
