@@ -1,5 +1,5 @@
 """Browser smoke test against disposable LOCAL server only; never mutate deployed accounts."""
-import os,time,subprocess,sys,tempfile
+import os,time,subprocess,sys,tempfile,json
 from pathlib import Path
 import httpx
 from playwright.sync_api import sync_playwright,expect
@@ -101,6 +101,46 @@ with tempfile.TemporaryDirectory() as d:
             page.locator('#sourceform button').click()
             expect(page.get_by_text('Godavari source',exact=True)).to_be_visible()
             print('PASS admin owner setup and source draft')
+            # Everything in this browser test is synthetic and isolated in a temporary DB.
+            sys.path.insert(0,str(root))
+            from app.pyq_packet import CATALOG_VERSION,DIRECT,packet_digest,item_key
+            pkt={'year':'2025','number':1,'booklet':'A','exam':'Group C','subject':'Geography','page':3,
+                 'en':'Synthetic local browser test question','mr':'केवळ स्थानिक चाचणी प्रश्न',
+                 'options_en':['One','Two','Three','Four'],'options_mr':['एक','दोन','तीन','चार'],
+                 'options':['One / एक','Two / दोन','Three / तीन','Four / चार'],'correct':1,
+                 'paper':'synthetic-test-paper.pdf','paper_sha':'a'*64,'key':'synthetic-test-key.pdf','key_sha':'b'*64,
+                 'key_page':1,'key_entry':'1 2 1 3 4','evidence_status':DIRECT,
+                 'evidence_url':'https://mpsc.gov.in/synthetic-test-only','diagram':None}
+            pkt['digest']=packet_digest(pkt)
+            catalog={'version':CATALOG_VERSION,'items':{item_key(pkt):[pkt['digest'],DIRECT,'text']}}
+            catfile=Path(d)/'catalog.json';catfile.write_text(json.dumps(catalog,ensure_ascii=False),'utf8')
+            batchfile=Path(d)/'review-bank-01.json';batchfile.write_text(json.dumps({'catalog_version':CATALOG_VERSION,'records':[pkt]},ensure_ascii=False),'utf8')
+            expect(page.get_by_role('heading',name='Source-bound MPSC review bank')).to_be_visible()
+            page.locator('#reviewCatalogFile').set_input_files(str(catfile))
+            page.get_by_role('button',name='Install owner catalog').click()
+            expect(page.get_by_text('Private catalog installed',exact=True)).to_be_visible()
+            page.locator('#reviewBankFiles').set_input_files(str(batchfile))
+            page.get_by_role('button',name='Stage private package').click()
+            expect(page.locator('#reviewBankPanel').get_by_role('button',name='Inspect',exact=True)).to_be_visible()
+            page.locator('#reviewBankPanel').get_by_role('button',name='Inspect',exact=True).click()
+            detail=page.locator('#reviewBankDetail')
+            expect(detail.get_by_text(pkt['en'],exact=True)).to_be_visible()
+            for field in ('paper','text','key','rights'):
+                detail.locator('[name='+field+']').check()
+            detail.get_by_role('button',name='Approve and publish this question').click()
+            expect(page.locator('#reviewBankPanel').get_by_text('No records for this filter.',exact=False)).to_be_visible()
+            nav('MCQ Practice')
+            expect(page.locator('#demoFilter')).not_to_be_checked()
+            page.locator('#yearFilter').select_option('2025')
+            page.get_by_role('button',name='Start practicing').click()
+            expect(page.get_by_text(pkt['en'],exact=True)).to_be_visible()
+            page.locator('.option').nth(1).click()
+            page.get_by_role('button',name='Check answer').click()
+            expect(page.locator('section .success')).to_be_visible()
+            page.get_by_role('button',name='Finish session').click()
+            expect(page.get_by_role('heading',name='Your results')).to_be_visible()
+            print('PASS private catalog, staging, explicit owner approval and real-mode year-filtered student practice')
+
             page.set_viewport_size({'width':390,'height':844})
             page.locator('.mobilehead select').select_option('practice')
             page.locator('.lang').filter(has_text='मराठी').click()
