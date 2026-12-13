@@ -5,6 +5,7 @@ from datetime import datetime
 from fastapi import Depends,HTTPException
 from pydantic import BaseModel,Field
 from sqlalchemy import Column,Integer,String,DateTime,ForeignKey,UniqueConstraint
+from .main import ensure_schema
 from .main import app,Base,engine,db_session,SessionLocal,Question,QuestionInput,admin,Audit
 from .features import ImportPage,Candidate
 
@@ -28,7 +29,7 @@ class PYQPublication(Base):
     key_digest=Column(String(64),nullable=False)
     created_at=Column(DateTime,default=datetime.utcnow)
     __table_args__=(UniqueConstraint('paper','booklet','number'),)
-Base.metadata.create_all(engine)
+ensure_schema()
 
 def parse_key(raw,start):
     # Two parallel tables of 25 rows, each with number and A/B/C/D.

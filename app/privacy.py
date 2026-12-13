@@ -4,6 +4,7 @@ from datetime import datetime
 from fastapi import Depends,HTTPException
 from pydantic import BaseModel,Field
 from sqlalchemy import Column,Integer,DateTime,ForeignKey
+from .main import ensure_schema
 from .main import app,Base,engine,User,Attempt,PracticeSubmission,PlanTask,Audit,Subscription,PaymentOrder,db_session,current_user,encode_pw
 from .features import MockSession,MockAnswer
 from .accounts import AccountVerification,Challenge
@@ -13,7 +14,7 @@ class ClosedAccount(Base):
     __tablename__='closed_accounts'
     user_id=Column(Integer,ForeignKey('users.id'),primary_key=True)
     closed_at=Column(DateTime,default=datetime.utcnow,nullable=False)
-Base.metadata.create_all(engine)
+ensure_schema()
 
 class Reauth(BaseModel):
     password:str=Field(min_length=1,max_length=128)

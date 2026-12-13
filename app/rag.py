@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from urllib.request import Request,urlopen
 from sqlalchemy import Column,String,Text
 from fastapi import Depends,HTTPException
+from .main import ensure_schema
 from .main import Base,engine,app,admin,current_user,db_session,Source,Question
 from .local_rag import rank,features,passages
 
@@ -13,7 +14,7 @@ class Embedding(Base):
     source_id=Column(String(64),nullable=False,index=True)
     model=Column(String(100),nullable=False)
     vector=Column(Text,nullable=False)
-Base.metadata.create_all(engine)
+ensure_schema()
 
 def remote_allowed():return os.getenv('ALLOW_BILLABLE_AI','').lower()=='true'
 def enabled():return remote_allowed() and os.getenv('ENABLE_VECTOR_RAG','').lower()=='true' and bool(os.getenv('OPENAI_API_KEY'))

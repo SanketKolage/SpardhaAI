@@ -12,6 +12,7 @@ from fastapi import Depends,HTTPException
 from pydantic import BaseModel,Field
 from sqlalchemy import Column,DateTime,ForeignKey,Integer,String,Text
 from sqlalchemy.exc import IntegrityError
+from .main import ensure_schema
 from .main import app,Base,engine,db_session,admin,Question,QuestionMedia,Audit,public_question,QuestionInput,User
 from .pyq_packet import CATALOG_VERSION,DIRECT,MIRROR,YEARS,item_key,validate_packet,sha,hash_bytes
 
@@ -64,7 +65,7 @@ class ReviewBankEntry(Base):
     approved_by=Column(Integer,ForeignKey('users.id'))
     approved_at=Column(DateTime)
     owner_key_reference=Column(String(600))
-Base.metadata.create_all(engine)
+ensure_schema()
 
 class StageBank(BaseModel):
     catalog_version:str

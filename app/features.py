@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, UniqueConstraint, or_
 from pydantic import BaseModel, Field
 from fastapi import Depends, HTTPException
+from .main import ensure_schema
 from .main import (app, Base, engine, db_session, current_user, admin, User, Question,
                    Attempt, Audit, public_question, QuestionInput, Source, Subscription)
 
@@ -31,7 +32,7 @@ class ImportPage(Base):
     text=Column(Text,nullable=False)
     status=Column(String(20),default='pending',nullable=False)
 
-Base.metadata.create_all(engine)
+ensure_schema()
 
 class StartMock(BaseModel):
     exam:str=Field(default='All MPSC',max_length=64)
@@ -218,7 +219,7 @@ def save_mock_answer(mid:int,v:SaveMockAnswer,u=Depends(current_user),db=Depends
     else:db.add(MockAnswer(mock_id=mid,question_id=v.question_id,selected=v.selected))
     db.commit();return {'saved':True}
 
-Base.metadata.create_all(engine)
+ensure_schema()
 
 class Candidate(Base):
     __tablename__='content_candidates'
@@ -285,4 +286,4 @@ def convert_candidate(cid:int,v:QuestionInput,u=Depends(admin),db=Depends(db_ses
     db.add(Audit(actor_id=u.id,action='convert_candidate',details=f'{cid}:{q.id}'));db.commit()
     return {'id':q.id,'reviewed':False}
 
-Base.metadata.create_all(engine)
+ensure_schema()

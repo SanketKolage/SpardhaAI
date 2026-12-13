@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from fastapi import Depends,HTTPException
 from pydantic import BaseModel,Field
 from sqlalchemy import Column,String,Integer,DateTime,ForeignKey
+from .main import ensure_schema
 from .main import app,Base,engine,Question,Audit,admin,db_session
 from .features import Candidate
 
@@ -22,7 +23,7 @@ class CandidateApproval(Base):
     reference=Column(String(200),nullable=False)
     approved_by=Column(Integer,ForeignKey('users.id'),nullable=False)
     approved_at=Column(DateTime,nullable=False,default=datetime.utcnow)
-Base.metadata.create_all(engine)
+ensure_schema()
 
 def identity(evidence):
     return hashlib.sha256((evidence['paper_sha256']+'\0'+evidence['record_key']).encode()).hexdigest()

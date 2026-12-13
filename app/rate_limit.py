@@ -4,6 +4,7 @@ from datetime import datetime,timedelta
 from sqlalchemy import Column,String,Integer,DateTime
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from .main import ensure_schema
 from .main import Base,engine,SessionLocal,SECRET_KEY
 
 class RequestWindow(Base):
@@ -13,7 +14,7 @@ class RequestWindow(Base):
     hits=Column(Integer,nullable=False)
     expires=Column(DateTime,nullable=False,index=True)
 
-Base.metadata.create_all(engine)
+ensure_schema()
 def bucket_key(group,identity):
     return hmac.new(SECRET_KEY.encode(),(group+'\x00'+identity).encode(),hashlib.sha256).hexdigest()
 

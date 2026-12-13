@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import Depends,Header,HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel,Field
+from .main import ensure_schema
 from .main import app,db_session,Base,engine
 from .features import PageInput,CandidateInput,ImportPage,Candidate
 from sqlalchemy import Column,Integer,String,DateTime
@@ -17,7 +18,7 @@ class ImportReceipt(Base):
     pages=Column(Integer,nullable=False)
     candidates=Column(Integer,nullable=False)
     created_at=Column(DateTime,default=datetime.utcnow)
-Base.metadata.create_all(engine)
+ensure_schema()
 
 def setup_enabled():
     try:return len(os.getenv('INGEST_SETUP_TOKEN',''))>=32 and time.time()<float(os.getenv('INGEST_SETUP_EXPIRES','0'))

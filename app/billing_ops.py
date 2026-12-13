@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, Header, Request
 from sqlalchemy import Column, String, DateTime
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
+from .main import ensure_schema
 from .main import app, Base, engine, db_session, PaymentOrder, Subscription, current_user, grant_payment
 
 class PaymentEvent(Base):
@@ -14,7 +15,7 @@ class PaymentEvent(Base):
     event_type=Column(String(80),nullable=False)
     processed_at=Column(DateTime,default=datetime.utcnow,nullable=False)
 
-Base.metadata.create_all(engine)
+ensure_schema()
 
 def test_keys():
     key=os.getenv('RAZORPAY_KEY_ID','');secret=os.getenv('RAZORPAY_KEY_SECRET','')

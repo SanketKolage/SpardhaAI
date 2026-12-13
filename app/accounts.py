@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from fastapi import Depends, HTTPException, Header
 from pydantic import BaseModel, Field
 from sqlalchemy import Column, String, Integer, DateTime, ForeignKey
+from .main import ensure_schema
 from .main import app, Base, engine, User, Audit, RevokedSession, db_session, current_user, claims, encode_pw, token
 
 class AccountVerification(Base):
@@ -23,7 +24,7 @@ class Challenge(Base):
     expires_at=Column(DateTime,nullable=False)
     consumed_at=Column(DateTime)
 
-Base.metadata.create_all(engine)
+ensure_schema()
 
 def mail_ready():
     url=urlsplit(os.getenv('APP_PUBLIC_URL',''))

@@ -4,6 +4,7 @@ from datetime import datetime,timezone
 from urllib.request import Request,urlopen
 from fastapi import Depends,HTTPException
 from sqlalchemy import Column,String,Integer,DateTime,ForeignKey
+from .main import ensure_schema
 from .main import app,Base,engine,db_session,current_user,User,Subscription,PRICES,OrderInput
 from .billing_ops import test_keys,fetch_payment
 
@@ -23,7 +24,7 @@ class RecurringCharge(Base):
     agreement_id=Column(String(150),ForeignKey('recurring_agreements.id'),nullable=False)
     cycle_end=Column(DateTime,nullable=False)
 
-Base.metadata.create_all(engine)
+ensure_schema()
 CLOSED=('cancelled','completed','expired')
 def configured(plan):
     return bool(os.getenv('RAZORPAY_KEY_ID','').startswith('rzp_test_') and os.getenv('RAZORPAY_KEY_SECRET') and os.getenv('RAZORPAY_WEBHOOK_SECRET') and re.fullmatch(r'plan_[A-Za-z0-9]+',os.getenv('RAZORPAY_'+plan.upper()+'_PLAN_ID','')))

@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, Text, Boolean, UniqueConstraint, func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker, Session, relationship
+from .database_boot import SchemaBootstrap, startup_error
 
 ROOT=Path(__file__).resolve().parents[1]
 SECRET_KEY=os.getenv('SECRET_KEY','')
@@ -29,10 +30,18 @@ if not SECRET_KEY:
 DB_URL=os.getenv('DATABASE_URL','sqlite:///./spardhaai.db')
 if DB_URL.startswith('postgres://'): DB_URL='postgresql+psycopg://'+DB_URL[len('postgres://'):]
 elif DB_URL.startswith('postgresql://'): DB_URL='postgresql+psycopg://'+DB_URL[len('postgresql://'):]
-connect_args={'check_same_thread':False} if DB_URL.startswith('sqlite') else {}
-engine=create_engine(DB_URL,connect_args=connect_args,pool_pre_ping=True)
+is_sqlite=DB_URL.startswith('sqlite')
+connect_args={'check_same_thread':False} if is_sqlite else {'connect_timeout':12,'application_name':'spardhaai'}
+engine_options={} if is_sqlite else {'pool_timeout':12,'pool_recycle':300}
+try:
+    engine=create_engine(DB_URL,connect_args=connect_args,pool_pre_ping=True,**engine_options)
+except Exception as exc:
+    raise RuntimeError(startup_error('database URL or driver configuration',exc)) from None
 SessionLocal=sessionmaker(bind=engine,expire_on_commit=False)
 class Base(DeclarativeBase): pass
+_schema_boot=SchemaBootstrap(engine, require_existing=os.getenv('DATABASE_REQUIRE_EXISTING','').lower() in ('true','1','yes'))
+def ensure_schema():
+    _schema_boot.ensure(Base.metadata)
 class User(Base):
     __tablename__='users'
     id=Column(Integer,primary_key=True)
@@ -123,8 +132,8 @@ class Audit(Base):
     details=Column(Text,nullable=False,default='')
     created_at=Column(DateTime,default=datetime.utcnow)
 
-Base.metadata.create_all(engine)
-app=FastAPI(title='SpardhaAI API',version='0.9.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
+ensure_schema()
+app=FastAPI(title='SpardhaAI API',version='0.9.1',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -268,11 +277,18 @@ SAMPLES=[
 ('Geography','Which river is known as Dakshin Ganga?','दक्षिण गंगा म्हणून कोणत्या नदीला ओळखतात?',['Narmada','Godavari','Krishna','Kaveri'],1,'The Godavari is commonly called Dakshin Ganga.','गोदावरीला दक्षिण गंगा म्हटले जाते.'),
 ('Mathematics','What is 12 squared?','१२ चा वर्ग किती?',['124','144','156','164'],1,'12 × 12 = 144.','१२ × १२ = १४४.'),
 ]
-with SessionLocal() as db:
-    if db.query(Question).count()==0:
-        for subject,en,mr,options,correct,ex_en,ex_mr in SAMPLES:
-            db.add(Question(subject=subject,en=en,mr=mr,options=json.dumps(options,ensure_ascii=False),correct=correct,explanation_en=ex_en,explanation_mr=ex_mr,exam='All MPSC',reviewed=False))
-        db.commit()
+try:
+    with SessionLocal() as db:
+        if not is_sqlite:
+            db.execute(text("SET LOCAL statement_timeout = '15s'"))
+        if db.query(Question).count()==0:
+            if _schema_boot.require_existing:
+                raise RuntimeError('Migrated question bank is empty')
+            for subject,en,mr,options,correct,ex_en,ex_mr in SAMPLES:
+                db.add(Question(subject=subject,en=en,mr=mr,options=json.dumps(options,ensure_ascii=False),correct=correct,explanation_en=ex_en,explanation_mr=ex_mr,exam='All MPSC',reviewed=False))
+            db.commit()
+except Exception as exc:
+    raise RuntimeError(startup_error('question-bank startup check',exc)) from None
 
 def public_question(q):
     data={'id':q.id,'subject':q.subject,'exam':q.exam,'en':q.en,'mr':q.mr,'options':json.loads(q.options),'reviewed':q.reviewed,'source':q.source}
@@ -512,7 +528,7 @@ def billing_status(u:User=Depends(current_user),db:Session=Depends(db_session)):
 def health(db:Session=Depends(db_session)):
     try:db.execute(text('SELECT 1'))
     except Exception:raise HTTPException(503,'Database unavailable')
-    return {'status':'ok','release':'0.9.0','payment_mode':'test_only'}
+    return {'status':'ok','release':'0.9.1','payment_mode':'test_only'}
 from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')

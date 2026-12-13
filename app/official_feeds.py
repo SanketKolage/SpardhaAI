@@ -8,6 +8,7 @@ import httpx
 from bs4 import BeautifulSoup
 from sqlalchemy import Column,String,Text,DateTime
 from fastapi import Depends
+from .main import ensure_schema
 from .main import app,Base,engine,SessionLocal,db_session
 FEEDS={
  'pib':('current_affairs','https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=1','Press Information Bureau'),
@@ -26,7 +27,7 @@ class FeedState(Base):
     checked=Column(DateTime)
     success=Column(DateTime)
     error=Column(String(100))
-Base.metadata.create_all(engine)
+ensure_schema()
 
 def valid_url(url,hosts):
     try:
