@@ -1,0 +1,7 @@
+# Private PYQ staging preflight
+Run locally from the repository root:
+```sh
+python scripts/prepare_pyq_staging.py /private/SpardhaAI-batch28-checkpoint.zip /private/staging-output
+```
+The input must be a numbered checkpoint with the seven paired Set A inventories, reconciled key rows, text and image-backed review files. The script compares identities, key rows, source hash strings and evidence states, checks diagram bytes against their recorded hashes, rejects conflicting/duplicate or already approved input, and exports batches of at most 50 in the application's existing **admin candidate import** schema. A separate manifest preserves the full source/evidence and holds cancelled, source-defective and diagram-only rows back. Source hash strings are not publisher signatures; the original Workbench validates the actual 141 source PDF bytes. This tool does not independently authenticate a publisher or verify the entire content.
+No database or network call occurs. Keep all input/output files private; do not commit them, expose them publicly, or paste them into student routes. No publication API is called. After owner review, an authorized admin can use the existing candidate import and conversion workflow; converted questions remain unreviewed. Final publication is a separate explicit review action. Current production does not yet render diagram-backed questions; the ten diagrams are held out of text staging.
