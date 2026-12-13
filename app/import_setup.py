@@ -47,8 +47,9 @@ def run_import(v:Batch,db=Depends(db_session)):
             continue
         db.add(ImportPage(**p.model_dump(),fingerprint=fp));db.flush();pcount+=1
     for c in v.candidates:
+        if c.evidence:raise HTTPException(422,'Structured evidence requires authenticated administrator import')
         if not(c.question or c.raw_bilingual_question):continue
-        raw=c.model_dump();fp=hashlib.sha256(json.dumps(raw,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+        raw=c.model_dump();raw.pop('evidence',None);fp=hashlib.sha256(json.dumps(raw,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
         if db.query(Candidate).filter_by(fingerprint=fp).first():continue
         db.add(Candidate(fingerprint=fp,source=c.source,page=c.page,payload=json.dumps(raw,ensure_ascii=False)));db.flush();ccount+=1
     db.add(ImportReceipt(pages=pcount,candidates=ccount));db.commit()

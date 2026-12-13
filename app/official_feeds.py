@@ -118,9 +118,9 @@ def refresh(force_failed=False):
                     except Exception:rows=[]
                     if not rows:rows=parse_pib_archive(fetch(PIB_ARCHIVE))
                 else:rows=parse_mpsc(fetch(url))
+                rows=[r for r in rows if r[2]<=now+timedelta(days=1)]
                 if not rows:raise ValueError('No valid records')
                 for title,link,published in rows:
-                    if published>now+timedelta(days=1):continue
                     key=hashlib.sha256((feed+'\0'+link).encode()).hexdigest()
                     if not db.get(OfficialItem,key):
                         db.add(OfficialItem(id=key,feed=feed,title=title,url=link,published=published))

@@ -47,8 +47,9 @@ def eligible(db,exam='All MPSC',subject='',demo=False,year=''):
     if year:
         from .pyq_packet import YEARS
         from .review_bank import ReviewBankEntry
-        if year not in YEARS or demo:raise HTTPException(422,'Invalid PYQ year filter')
-        q=q.join(ReviewBankEntry,ReviewBankEntry.question_id==Question.id).filter(ReviewBankEntry.year==year)
+        from .candidate_review import CandidateApproval
+        if year not in YEARS|{str(y) for y in range(2011,2017)} or demo:raise HTTPException(422,'Invalid PYQ year filter')
+        q=q.filter(Question.id.in_(db.query(ReviewBankEntry.question_id).filter_by(year=year)) | Question.id.in_(db.query(CandidateApproval.question_id).filter_by(year=year)))
     return q
 
 @app.post('/api/mocks')
@@ -59,9 +60,9 @@ def start_mock(v:StartMock,u=Depends(current_user),db=Depends(db_session)):
     if v.count>limits['mock_questions']:raise HTTPException(403,f'Your plan allows up to {limits["mock_questions"]} questions per mock')
     if db.query(MockSession).filter(MockSession.user_id==u.id,MockSession.started>=day_start_utc()).count()>=limits['mocks_per_day']:
         raise HTTPException(429,'Daily mock quota reached (resets at midnight IST)')
-    rows=eligible(db,v.exam,v.subject,v.demo,v.year).all()
+    from sqlalchemy import func
+    rows=eligible(db,v.exam,v.subject,v.demo,v.year).order_by(func.random()).limit(v.count).all()
     if not rows:raise HTTPException(404,'No reviewed questions for this filter. Try another subject or exam.')
-    rows=random.sample(rows,min(len(rows),v.count))
     snap=[dict(public_question(q),correct=q.correct,explanation_en=q.explanation_en,explanation_mr=q.explanation_mr) for q in rows]
     now=datetime.utcnow();m=MockSession(user_id=u.id,exam=v.exam,snapshot=json.dumps(snap,ensure_ascii=False),started=now,deadline=now+timedelta(seconds=90*len(rows)))
     db.add(m);db.commit()
@@ -229,6 +230,7 @@ class Candidate(Base):
     status=Column(String(20),nullable=False,default='pending')
     question_id=Column(Integer,ForeignKey('questions.id'),nullable=True)
 
+from .draft_evidence import DraftEvidence
 class CandidateInput(BaseModel):
     source:str=Field(max_length=500)
     page:int=Field(ge=1)
@@ -239,19 +241,30 @@ class CandidateInput(BaseModel):
     options:list[str]|None=Field(default=None,max_length=4)
     suggested_answer_index:int|None=Field(default=None,ge=0,le=3)
     note:str|None=Field(default=None,max_length=500)
+    evidence:DraftEvidence|None=None
 
 class CandidateBatch(BaseModel):
     candidates:list[CandidateInput]=Field(min_length=1,max_length=50)
 
 @app.post('/api/admin/import/candidates')
 def import_candidates(v:CandidateBatch,u=Depends(admin),db=Depends(db_session)):
+    from .candidate_review import CandidateIdentity,identity
     inserted=0
     for candidate in v.candidates:
         raw=candidate.model_dump()
+        if raw.get('evidence') is None:raw.pop('evidence',None)
         if not (candidate.question or candidate.raw_bilingual_question):raise HTTPException(422,'Missing draft text')
         key=hashlib.sha256(json.dumps(raw,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+        evidence=raw.get('evidence')
+        if evidence:
+            ident=identity(evidence);prior=db.get(CandidateIdentity,ident)
+            if prior:
+                if prior.fingerprint!=key:raise HTTPException(409,'Source identity already staged with different text; owner review required')
+                continue
         if db.query(Candidate).filter_by(fingerprint=key).first():continue
-        db.add(Candidate(fingerprint=key,source=candidate.source,page=candidate.page,payload=json.dumps(raw,ensure_ascii=False)));db.flush();inserted+=1
+        row=Candidate(fingerprint=key,source=candidate.source,page=candidate.page,payload=json.dumps(raw,ensure_ascii=False));db.add(row);db.flush()
+        if evidence:db.add(CandidateIdentity(identity=ident,candidate_id=row.id,fingerprint=key))
+        inserted+=1
     db.add(Audit(actor_id=u.id,action='import_candidates',details=str(inserted)));db.commit();return {'inserted':inserted}
 
 @app.get('/api/admin/import/candidates')
@@ -265,6 +278,8 @@ def list_candidates(offset:int=0,limit:int=25,search:str='',status:str='pending'
 def convert_candidate(cid:int,v:QuestionInput,u=Depends(admin),db=Depends(db_session)):
     c=db.query(Candidate).filter_by(id=cid,status='pending').with_for_update().first()
     if not c:raise HTTPException(404,'Pending candidate not found')
+    evidence=json.loads(c.payload).get('evidence')
+    if evidence and (evidence['key_status']=='official_full_marks_no_score' or v.exam!=evidence['exam']):raise HTTPException(422,'Disputed full-marks item or incorrect exam category')
     q=Question(**v.model_dump(exclude={'options'}),options=json.dumps(v.options,ensure_ascii=False),reviewed=False)
     db.add(q);db.flush();c.status='converted';c.question_id=q.id
     db.add(Audit(actor_id=u.id,action='convert_candidate',details=f'{cid}:{q.id}'));db.commit()

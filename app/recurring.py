@@ -98,6 +98,7 @@ def reconcile_recurring(db,event):
     sub=db.query(Subscription).filter_by(user_id=a.user_id).with_for_update().first()
     if not sub:raise HTTPException(409,'Account entitlement missing')
     # Do not overwrite a newer paid entitlement with delayed old events.
-    if expires>datetime.utcnow() and (not sub.expires_at or expires>sub.expires_at):
+    from .privacy import ClosedAccount
+    if not db.get(ClosedAccount,a.user_id) and expires>datetime.utcnow() and (not sub.expires_at or expires>sub.expires_at):
         sub.plan=a.plan;sub.status='active';sub.expires_at=expires;sub.razorpay_order_id=None;sub.razorpay_payment_id=pid
     return True

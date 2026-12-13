@@ -1,5 +1,10 @@
 import os
-os.environ['DATABASE_URL']='sqlite:///./test_spardhaai_api.db'
+test_db=os.getenv('SPARDHAAI_TEST_DATABASE_URL','')
+if test_db:
+    from urllib.parse import urlsplit
+    u=urlsplit(test_db)
+    assert u.hostname in ('127.0.0.1','localhost') and u.path=='/spardhaai_test' and u.scheme=='postgresql+psycopg','Refuse destructive test on non-disposable DB'
+os.environ['DATABASE_URL']=test_db or 'sqlite:///./test_spardhaai_api.db'
 os.environ['SECRET_KEY']='testing-only-static-secret-not-used-in-production'
 os.environ['ADMIN_EMAILS']='admin@example.com'
 from fastapi.testclient import TestClient
@@ -132,7 +137,7 @@ def test_test_order_captured_payment_and_replay(client,monkeypatch):
     def fake(req,timeout):
         if req.full_url.endswith('/orders'):
             calls.append(1)
-            return io.BytesIO(json.dumps({'id':'order_Test'+str(len(calls))}).encode())
+            return io.BytesIO(json.dumps({'id':'order_Test'+str(len(calls)),'amount':json.loads(req.data)['amount'],'currency':'INR'}).encode())
         return io.BytesIO(json.dumps({'id':'pay_Test','order_id':'order_Test1','status':'captured','amount':14900,'currency':'INR'}).encode())
     monkeypatch.setattr(main,'urlopen',fake)
     assert client.post('/api/billing/order',headers=h,json={'plan':'premium'}).json()['amount']==14900
@@ -268,7 +273,7 @@ def test_signed_test_webhook_capture_refund_and_duplicate(client,monkeypatch):
     monkeypatch.setenv('RAZORPAY_KEY_SECRET','test-secret')
     monkeypatch.setenv('RAZORPAY_WEBHOOK_SECRET','webhook-secret')
     h=reg(client,'payer@example.com');other=reg(client,'other@example.com')
-    monkeypatch.setattr(main,'urlopen',lambda r,timeout:io.BytesIO(b'{"id":"order_Example"}'))
+    monkeypatch.setattr(main,'urlopen',lambda r,timeout:io.BytesIO(b'{"id":"order_Example","amount":14900,"currency":"INR"}'))
     assert client.post('/api/billing/order',headers=h,json={'plan':'premium'}).status_code==200
     payment={'id':'pay_Example','order_id':'order_Example','status':'captured','amount':14900,'currency':'INR'}
     monkeypatch.setattr(billing_ops,'fetch_payment',lambda pid:payment)
@@ -330,7 +335,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.8.0'
+    assert health.status_code==200 and health.json()['release']=='0.9.0'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -534,3 +539,73 @@ def test_learning_entitlements_are_enforced(client):
         sub=db.query(Subscription).filter_by(user_id=me['id']).one();sub.status='refunded';db.commit()
     assert client.get('/api/me',headers=h).json()['plan']=='free'
     assert client.get('/api/questions?demo=true&limit=60',headers=h).status_code==403
+
+def test_persistent_rate_limits_and_validation_redaction(client):
+    from app.rate_limit import allow,RequestWindow
+    from concurrent.futures import ThreadPoolExecutor
+    # Direct atomic counter across independent DB sessions.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        hits=list(pool.map(lambda _:allow('synthetic-concurrency','synthetic-identity',5,now=1800000000),range(25)))
+    assert sum(hits)==5
+    assert not allow('synthetic-concurrency','synthetic-identity',5,now=1800000000)
+    assert allow('synthetic-concurrency','synthetic-identity',5,now=1800000060)
+    with SessionLocal() as db:assert all('synthetic' not in x.bucket for x in db.query(RequestWindow).all())
+    r=client.post('/api/auth/register',json={'email':'e@example.test','name':'AA','password':'shortpw'})
+    assert r.status_code==422 and 'shortpw' not in r.text
+    for _ in range(8):assert client.post('/api/auth/login',json={'email':'doesnotexist@example.test','password':'wrong-password'}).status_code==401
+    assert client.post('/api/auth/login',json={'email':'doesnotexist@example.test','password':'wrong-password'}).status_code==429
+    assert client.post('/api/auth/register',content=b'x'*8_000_001).headers['x-content-type-options']=='nosniff'
+
+def test_structured_ocr_candidate_owner_gate(client):
+    h=reg(client,'reviewstudent@example.test');adm=reg(client,'admin@example.com')
+    candidate={'source':'Synthetic Talathi 2023 paper','page':3,'number':1,'question':'Synthetic question for testing only','options':['one','two','three','four'],
+      'evidence':{'paper_sha256':'a'*64,'record_key':'2023:111222333','year':'2023','exam':'Talathi','key_status':'official_change_notice_no_option','flags':['test_only'],'question_id':'111222333'}}
+    r=client.post('/api/admin/import/candidates',headers=adm,json={'candidates':[candidate]})
+    assert r.status_code==200,r.text
+    assert client.post('/api/admin/import/candidates',headers=adm,json={'candidates':[candidate]}).json()['inserted']==0
+    changed={**candidate,'question':'Changed synthetic question'}
+    assert client.post('/api/admin/import/candidates',headers=adm,json={'candidates':[changed]}).status_code==409
+    cid=client.get('/api/admin/import/candidates',headers=adm).json()['candidates'][0]['id']
+    q={'subject':'History','exam':'Talathi','en':'Synthetic test review question','mr':'केवळ चाचणी प्रश्न आहे','options':['one','two','three','four'],'correct':1,'explanation_en':'Synthetic answer','explanation_mr':'चाचणी उत्तर','source':'Synthetic paper only'}
+    r=client.post(f'/api/admin/import/candidates/{cid}/convert',headers=adm,json=q);assert r.status_code==200,r.text
+    qid=r.json()['id']
+    assert client.patch(f'/api/admin/questions/{qid}/review',headers=adm).status_code==422
+    assert not client.get('/api/questions?exam=Talathi&year=2023',headers=h).json()['questions']
+    approval={'checked_paper':True,'checked_bilingual_text':True,'checked_final_key':True,'checked_rights':True,'official_key_url':'https://mahabhumi.gov.in/synthetic-test-key.pdf','key_reference':'Synthetic test page 3 option B','correct':1}
+    assert client.post(f'/api/admin/questions/{qid}/approve-candidate',headers=h,json=approval).status_code==403
+    assert client.post(f'/api/admin/questions/{qid}/approve-candidate',headers=adm,json={**approval,'official_key_url':'https://mahabhumi.gov.in.evil.test/key'}).status_code==422
+    assert client.post(f'/api/admin/questions/{qid}/approve-candidate',headers=adm,json={**approval,'correct':2}).status_code==422
+    assert client.post(f'/api/admin/questions/{qid}/approve-candidate',headers=adm,json={**approval,'checked_final_key':False}).status_code==422
+    assert client.post(f'/api/admin/questions/{qid}/approve-candidate',headers=adm,json=approval).status_code==200
+    assert client.get('/api/questions?exam=Talathi&year=2023',headers=h).json()['questions'][0]['id']==qid
+    assert client.get('/api/admin/operations',headers=h).status_code==403
+    assert client.get('/api/admin/operations',headers=adm).json()['schema']['ok']
+
+def test_account_export_and_closure_isolated(client):
+    from app.privacy import ClosedAccount
+    from app.main import Attempt,Subscription,PlanTask
+    h=reg(client,'closure@example.test');other=reg(client,'otherprivacy@example.test')
+    q=client.get('/api/questions?demo=true',headers=h).json()['questions'][0]
+    assert client.post('/api/attempts',headers=h,json={'question_id':q['id'],'selected':1}).status_code==200
+    assert client.post('/api/plan/generate',headers=h,json={'hours':2}).status_code==200
+    m=client.post('/api/mocks',headers=h,json={'demo':True,'count':2}).json()
+    assert client.post(f"/api/mocks/{m['id']}/answer",headers=h,json={'question_id':m['questions'][0]['id'],'selected':1}).status_code==200
+    pw={'password':'GoodPassword1234'}
+    result=client.post('/api/account/export',headers=h,json=pw)
+    assert result.status_code==200,result.text
+    data=result.json()
+    assert data['profile']['email']=='closure@example.test' and len(data['attempts']['items'])==1 and len(data['mock_answers']['items'])==1
+    assert 'GoodPassword1234' not in result.text and 'pw_hash' not in result.text
+    assert client.post('/api/account/export',headers=other,json=pw).json()['attempts']['items']==[]
+    assert client.post('/api/account/close',headers=h,json={**pw,'confirmation':'wrong'}).status_code==422
+    uid=client.get('/api/me',headers=h).json()['id']
+    r=client.post('/api/account/close',headers=h,json={**pw,'confirmation':'CLOSE'})
+    assert r.status_code==200,r.text
+    assert client.get('/api/me',headers=h).status_code==401
+    assert client.get('/api/me',headers=other).status_code==200
+    with SessionLocal() as db:
+        assert db.get(ClosedAccount,uid)
+        assert db.get(User,uid).email.endswith('@invalid.example')
+        assert not db.query(Attempt).filter_by(user_id=uid).count()
+        assert not db.query(PlanTask).filter_by(user_id=uid).count()
+        assert db.query(Subscription).filter_by(user_id=uid).one().status=='closed'

@@ -9,7 +9,10 @@ from urllib.error import HTTPError, URLError
 import jwt
 from fastapi import FastAPI, HTTPException, Depends, Header, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
+from starlette.concurrency import run_in_threadpool
+import logging
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, Text, Boolean, UniqueConstraint, func, text
@@ -121,7 +124,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 Base.metadata.create_all(engine)
-app=FastAPI(title='SpardhaAI API',version='0.8.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.9.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -147,35 +150,52 @@ class BodyLimit:
 app.add_middleware(BodyLimit)
 app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST','PATCH','DELETE'],allow_headers=['Authorization','Content-Type'])
 
-# Simple per-process rate limiting; replace with Redis in multi-instance production.
-rate=defaultdict(list)
-@app.middleware('http')
-async def limit(request:Request,call_next):
-    if request.url.path.startswith('/api/'):
-        try:size=int(request.headers.get('content-length','0') or '0')
-        except ValueError:return Response('Invalid content length',status_code=400)
-        if size<0 or size>8_000_000:return Response('Request too large',status_code=413)
-    if request.url.path.startswith(('/api/auth','/api/tutor','/api/billing')) and request.url.path!='/api/billing/webhook':
-        group=request.url.path.split('/')[2]
-        auth=request.headers.get('authorization','')
-        ip=(hashlib.sha256(auth.encode()).hexdigest() if group!='auth' and auth else (request.client.host if request.client else 'unknown'),group)
-        now=time.monotonic()
-        if len(rate)>4096:
-            for k in list(rate):
-                if not rate[k] or now-rate[k][-1]>60:rate.pop(k,None)
-        if len(rate)>8192:return Response('Too many attempts',status_code=429)
-        history=[t for t in rate[ip] if now-t<60];rate[ip]=history
-        if len(history)>=20: return Response('Too many attempts',status_code=429)
-        history.append(now)
-    response=await call_next(request)
+# Security headers apply to success and rejected requests alike.
+rate=defaultdict(list)  # compatibility with existing test setup; enforcement is database-backed.
+def secure_headers(response,request):
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['X-Frame-Options']='DENY'
     response.headers['Referrer-Policy']='no-referrer'
     response.headers['Permissions-Policy']='camera=(), microphone=(), geolocation=()'
-    response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline'; frame-src https://*.razorpay.com; connect-src 'self' https://*.razorpay.com; img-src 'self' data: https://*.razorpay.com; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline'; frame-src https://*.razorpay.com; connect-src 'self' https://*.razorpay.com; img-src 'self' data: https://*.razorpay.com; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
     if request.url.path.startswith('/api/'):response.headers['Cache-Control']='no-store'
     if os.getenv('RENDER')=='true':response.headers['Strict-Transport-Security']='max-age=31536000'
     return response
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request,exc):
+    # Pydantic input may contain passwords/tokens; never echo it.
+    errors=[{'loc':list(e.get('loc',[])),'msg':e.get('msg','Invalid request'),'type':e.get('type','validation')} for e in exc.errors()]
+    return JSONResponse({'detail':errors},status_code=422)
+
+@app.middleware('http')
+async def limit(request:Request,call_next):
+    path=request.url.path
+    if path.startswith('/api/'):
+        try:size=int(request.headers.get('content-length','0') or '0')
+        except ValueError:return secure_headers(JSONResponse({'detail':'Invalid content length'},status_code=400),request)
+        if size<0 or size>8_000_000:return secure_headers(JSONResponse({'detail':'Request too large'},status_code=413),request)
+    if path.startswith(('/api/auth/','/api/tutor','/api/billing/','/api/account/')) and path!='/api/billing/webhook':
+        from .rate_limit import allow
+        group=path.split('/')[2]
+        authorization=request.headers.get('authorization','')
+        ip=request.client.host if request.client else 'unknown'
+        try:
+            ok=await run_in_threadpool(allow,group+':ip',ip,20 if group=='auth' else 120)
+            if ok and authorization and group!='auth':
+                try:identity=str(claims(authorization)['sub'])
+                except HTTPException:identity='invalid'
+                ok=await run_in_threadpool(allow,group+':account',identity,20)
+        except Exception:
+            logging.warning('Request limiter unavailable')
+            return secure_headers(JSONResponse({'detail':'Temporarily unavailable'},status_code=503),request)
+        if not ok:return secure_headers(JSONResponse({'detail':'Too many attempts'},status_code=429,headers={'Retry-After':'60'}),request)
+    try:response=await call_next(request)
+    except Exception:
+        # Log only a generic error class; no student data/request bodies.
+        logging.error('Application request failed')
+        response=JSONResponse({'detail':'Temporary server error'},status_code=500)
+    return secure_headers(response,request)
 
 def db_session():
     with SessionLocal() as db: yield db
@@ -194,7 +214,8 @@ def current_user(request:Request,authorization:Optional[str]=Header(default=None
     try:uid=int(c['sub'])
     except (TypeError,ValueError):raise HTTPException(401,'Invalid session')
     user=db.get(User,uid)
-    if not user or not hmac.compare_digest(str(c['pwd']),password_version(user)) or db.get(RevokedSession,c['jti']):
+    from .privacy import ClosedAccount
+    if db.get(ClosedAccount,uid) or not user or not hmac.compare_digest(str(c['pwd']),password_version(user)) or db.get(RevokedSession,c['jti']):
         raise HTTPException(401,'Invalid or expired session')
     if os.getenv('REQUIRE_VERIFIED_EMAIL','false').lower()=='true' and not request.url.path.startswith(('/api/auth/','/api/account/')) and request.url.path!='/api/me':
         from .accounts import AccountVerification
@@ -224,6 +245,8 @@ def register(v:Register,db:Session=Depends(db_session)):
     return {'token':token(u),'user':{'id':u.id,'email':u.email,'name':u.name,'is_admin':u.is_admin}}
 @app.post('/api/auth/login')
 def login(v:Login,db:Session=Depends(db_session)):
+    from .rate_limit import allow
+    if not allow('login_email',v.email.strip().lower(),8,300):raise HTTPException(429,'Too many sign-in attempts. Try again later.')
     u=db.query(User).filter_by(email=v.email.strip().lower()).first()
     computed=encode_pw(v.password,u.salt if u else '0'*32)
     if not u or not hmac.compare_digest(u.pw_hash,computed):
@@ -406,6 +429,8 @@ def review_question(qid:int,u:User=Depends(admin),db:Session=Depends(db_session)
     if not q:raise HTTPException(404,'Missing question')
     from .review_bank import ReviewBankEntry
     if db.query(ReviewBankEntry).filter_by(question_id=qid).first():raise HTTPException(422,'Use the source-bound review bank to approve this question')
+    from .candidate_review import evidence_for
+    if evidence_for(db,qid)[1]:raise HTTPException(422,'Use the OCR source approval workflow for this question')
     if q.source=='Original illustrative sample; not official':raise HTTPException(422,'Demo questions cannot be published as official content; edit the verified source first')
     q.reviewed=True;db.add(Audit(actor_id=u.id,action='review_question',details=str(qid)));db.commit();return {'id':qid,'reviewed':True}
 @app.post('/api/admin/sources')
@@ -427,6 +452,7 @@ class OrderInput(BaseModel): plan:str
 def create_order(v:OrderInput,u:User=Depends(current_user),db:Session=Depends(db_session)):
     if v.plan not in PRICES:raise HTTPException(422,'Invalid plan')
     from .recurring import RecurringAgreement,CLOSED
+    db.query(User).filter_by(id=u.id).with_for_update().one()
     if db.query(RecurringAgreement).filter(RecurringAgreement.user_id==u.id,RecurringAgreement.status.not_in(CLOSED)).first():raise HTTPException(409,'Cancel existing test recurring agreement first')
     key=os.getenv('RAZORPAY_KEY_ID','');secret=os.getenv('RAZORPAY_KEY_SECRET','')
     if not key or not secret:raise HTTPException(503,'Razorpay TEST keys not configured')
@@ -437,6 +463,7 @@ def create_order(v:OrderInput,u:User=Depends(current_user),db:Session=Depends(db
     try:
         with urlopen(req,timeout=12) as response:data=json.load(response)
     except (URLError,HTTPError,TimeoutError):raise HTTPException(502,'Test payment provider unavailable')
+    if not isinstance(data,dict) or not re.fullmatch(r'order_[A-Za-z0-9]+',str(data.get('id',''))) or data.get('amount')!=payload['amount'] or data.get('currency')!='INR':raise HTTPException(502,'Unexpected test order response')
     db.add(PaymentOrder(id=data['id'],user_id=u.id,plan=v.plan,amount=PRICES[v.plan]));db.commit()
     return {'order_id':data['id'],'key_id':key,'amount':payload['amount'],'currency':'INR','plan':v.plan,'mode':'test'}
 class VerifyPayment(BaseModel):
@@ -461,9 +488,14 @@ def verify_payment(v:VerifyPayment,u:User=Depends(current_user),db:Session=Depen
         raise HTTPException(400,'Payment not captured or inconsistent')
     return grant_payment(db,order,v.payment_id)
 def grant_payment(db,order,payment_id):
+    from .privacy import ClosedAccount
+    if order.payment_id and order.payment_id!=payment_id:raise HTTPException(409,'Order already paid')
+    if db.get(ClosedAccount,order.user_id):
+        order.payment_id=payment_id;db.commit();return {'status':'closed','mode':'test'}
     if order.payment_id:
-        if order.payment_id!=payment_id:raise HTTPException(409,'Order already paid')
-        return {'status':'active','plan':order.plan,'mode':'test','expires_at':order.expires_at.isoformat()}
+        sub=db.query(Subscription).filter_by(user_id=order.user_id).first()
+        active=bool(sub and sub.status=='active' and sub.expires_at and sub.expires_at>datetime.utcnow())
+        return {'status':'active' if active else 'inactive','plan':sub.plan if active else 'free','mode':'test','expires_at':sub.expires_at.isoformat() if active else None}
     sub=db.query(Subscription).filter_by(user_id=order.user_id).with_for_update().first()
     if not sub:raise HTTPException(409,'Subscription profile missing')
     now=datetime.utcnow()
@@ -480,8 +512,8 @@ def billing_status(u:User=Depends(current_user),db:Session=Depends(db_session)):
 def health(db:Session=Depends(db_session)):
     try:db.execute(text('SELECT 1'))
     except Exception:raise HTTPException(503,'Database unavailable')
-    return {'status':'ok','release':'0.8.0','payment_mode':'test_only'}
-from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank
+    return {'status':'ok','release':'0.9.0','payment_mode':'test_only'}
+from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')
 def index():return FileResponse(ROOT/'static'/'index.html')

@@ -25,3 +25,39 @@ jobs:
       - run: python -m pytest -q --disable-warnings
       - run: python -m playwright install --with-deps chromium --only-shell
       - run: python -u scripts/browser_smoke.py
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-ci-password
+          POSTGRES_DB: spardhaai_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d spardhaai_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SPARDHAAI_TEST_DATABASE_URL: postgresql+psycopg://postgres:synthetic-ci-password@127.0.0.1:5432/spardhaai_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q --disable-warnings
+      - name: Seed and exercise isolated PostgreSQL
+        run: SPARDHAAI_DRILL_DATABASE_URL="$SPARDHAAI_TEST_DATABASE_URL" python scripts/postgres_restore_drill.py seed
+      - name: Back up synthetic database and restore into a fresh DB
+        run: |
+          docker exec ${{ job.services.postgres.id }} pg_dump -U postgres -Fc spardhaai_test > synthetic.dump
+          docker exec ${{ job.services.postgres.id }} createdb -U postgres spardhaai_restore
+          docker exec -i ${{ job.services.postgres.id }} pg_restore -U postgres --exit-on-error -d spardhaai_restore < synthetic.dump
+          rm synthetic.dump
+      - name: Verify restored account, learning history and concurrent reads
+        run: SPARDHAAI_DRILL_DATABASE_URL="postgresql+psycopg://postgres:synthetic-ci-password@127.0.0.1:5432/spardhaai_restore" python scripts/postgres_restore_drill.py verify

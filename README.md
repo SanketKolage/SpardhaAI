@@ -2,7 +2,7 @@
 
 An independently deployable **Marathi + English MPSC preparation beta**. No ChatGPT hosting dependency. Built with FastAPI, SQLAlchemy, vanilla JavaScript and CSS; works without a paid frontend build service.
 
-**Current state (0.8.0):** production-oriented beta. The UI and APIs support reviewed real content and explicitly opt-in illustrative practice. NOT yet suitable for paid students. See [launch checklist](docs/LAUNCH.md).
+**Current state (0.9.0):** production-oriented beta. The UI and APIs support reviewed real content and explicitly opt-in illustrative practice. NOT yet suitable for paid students. See [launch checklist](docs/LAUNCH.md).
 
 ## Run locally (Python 3.11+)
 
@@ -58,3 +58,6 @@ Real reviewed content is selected by default. Samples are an explicitly separate
 
 ### 0.8 — commercial-readiness engineering
 See [the updated launch checklist](docs/LAUNCH.md) for the private review-bank workflow, owner gates, test-only subscription limits and free-host constraints. Source-bound records remain private until individual owner approval.
+
+### 0.9 — source evidence and operations
+Structured private Talathi candidate identity/dedup, explicit final-key approval, persistent rate limiting, account data export/closure, operations panel, PostgreSQL regression and synthetic dump/restore drill. Private content is never committed and owner approval is required. See [Operations](docs/OPERATIONS.md) and [Launch](docs/LAUNCH.md).
