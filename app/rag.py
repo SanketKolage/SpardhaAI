@@ -81,7 +81,7 @@ def tutor_status(u=Depends(current_user),db=Depends(db_session)):
     eligible=sum(1 for _ in reviewed_docs(db))
     return {'mode':'local_hybrid','retrieval':'bm25_sparse_char_cosine_rrf','eligible_reviewed_documents':eligible,
             'external_generation_enabled':remote_allowed() and bool(os.getenv('GEMINI_API_KEY') or os.getenv('OPENAI_API_KEY')),
-            'external_embeddings_enabled':enabled(),'generative_model_in_local_mode':False}
+            'external_embeddings_enabled':enabled(),'generative_model_in_local_mode':False,'local_calculation_enabled':True}
 
 @app.post('/api/admin/rag/index')
 def index_rag(limit:int=20,remote:bool=False,u=Depends(admin),db=Depends(db_session)):

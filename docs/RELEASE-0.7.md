@@ -8,3 +8,6 @@
 - Local tutor is extractive, not an LLM. Open-ended reasoning, broad cross-lingual paraphrasing and explanations not in source material are not promised. Test against educator-labelled evidence before commercial release.
 - Private PYQ files are not committed or imported automatically. Only owner-approved content with sufficient provenance may be published.
 - Regression: run `pytest -q --disable-warnings`, `node --check static/app.js`, and `python scripts/browser_smoke.py` (Playwright Chromium required). Browser smoke uses a disposable SQLite database.
+
+## 0.7.1
+- Direct, bounded arithmetic calculations, percentages and explicit comma-separated averages in Marathi and English. Exact reviewed matches/conflicts take priority. Results are clearly labeled as calculations, not official answers. No eval or external API calls. Unsupported and ambiguous prompts continue through the evidence-gated tutor.

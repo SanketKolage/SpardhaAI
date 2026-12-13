@@ -23,7 +23,7 @@ Environment variables in `.env` must be exported by your shell or loaded by your
 
 - Auth: 7-day signed JWT, scrypt-hashed passwords, server-enforced admin roles (grant only via trusted server shell after verifying ownership).
 - Learning: Student-owned attempts and study plan, server-verified MCQ scoring and analytics.
-- Tutor: Default: CPU-only bilingual BM25 + sparse hashed character-vector similarity, rank fusion, reviewed source citations, exact reviewed MCQ answers, and evidence-aware abstention. No API keys or model weights required. External Gemini/OpenAI generation and optional remote embeddings remain off unless the owner explicitly enables ALLOW_BILLABLE_AI=true. See [release 0.7](docs/RELEASE-0.7.md).
+- Tutor: Default: CPU-only bilingual BM25 + sparse hashed character-vector similarity, rank fusion, reviewed source citations, exact reviewed MCQ answers, direct bounded arithmetic/percentage/average calculations, and evidence-aware abstention. No API keys or model weights required. External Gemini/OpenAI generation and optional remote embeddings remain off unless the owner explicitly enables ALLOW_BILLABLE_AI=true. See [release 0.7](docs/RELEASE-0.7.md).
 - Question bank: Explicit review gate, source field, bilingual question text, admin-only content creation/review API.
 - Billing: Razorpay **TEST-only** orders; strict rzp_test key check, payment signature and captured payment status checked on server. No live keys or automatic renewals. Existing account access is currently free; premium entitlement gates are not yet deployed.
 - Audit: Admin content operations logged.

@@ -72,6 +72,12 @@ with tempfile.TemporaryDirectory() as d:
             page.get_by_role('button',name='Send').click()
             expect(page.locator('.bubble').last).to_contain_text('No sufficiently relevant reviewed reference')
             print('PASS tutor fails closed without verified sources')
+            page.locator('#question').fill('What is 20% of 500?')
+            page.get_by_role('button',name='Send').click()
+            expect(page.locator('.bubble').last).to_contain_text('Calculated answer: 100')
+            expect(page.locator('.bubble').last).to_contain_text('not verification of an official exam answer key')
+            print('PASS offline arithmetic tutor')
+
             nav('Subscription')
             expect(page.get_by_role('heading',name='Choose your learning plan')).to_be_visible()
             expect(page.get_by_role('button',name='Test keys required').first).to_be_disabled()

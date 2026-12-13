@@ -330,7 +330,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.7.0'
+    assert health.status_code==200 and health.json()['release']=='0.7.1'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -420,3 +420,16 @@ def test_local_hybrid_relevance_and_bilingual_aliases():
     assert rank('Godavri river',[unrelated,d])[0].doc.id==1
     assert rank('quantum Mars capital',[unrelated,d])==[]
     assert cosine(vector(['godavari']),vector(['godavari']))>0.999
+
+def test_local_calculation_tutor_without_sources(client,monkeypatch):
+    h=reg(client,'calc-student@example.test')
+    monkeypatch.setenv('GEMINI_API_KEY','test-not-real')
+    monkeypatch.setenv('OPENAI_API_KEY','test-not-real')
+    monkeypatch.setenv('ALLOW_BILLABLE_AI','false')
+    def forbidden(*args,**kwargs):raise AssertionError('Remote API must never be called')
+    monkeypatch.setattr('app.main.external_answer',forbidden)
+    en=client.post('/api/tutor',headers=h,json={'question':'What is 20% of 500?'}).json()
+    assert en['mode']=='local_calculated' and '100' in en['answer'] and not en['citations']
+    mr=client.post('/api/tutor',headers=h,json={'question':'५०० च्या २० टक्के किती?','language':'mr'}).json()
+    assert mr['mode']=='local_calculated' and '100' in mr['answer'] and 'पडताळणी नाही' in mr['answer']
+    assert client.post('/api/tutor',headers=h,json={'question':'What is the capital of Mars?'}).json()['mode']=='no_verified_sources'
