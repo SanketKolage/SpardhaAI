@@ -61,3 +61,13 @@ jobs:
           rm synthetic.dump
       - name: Verify restored account, learning history and concurrent reads
         run: SPARDHAAI_DRILL_DATABASE_URL="postgresql+psycopg://postgres:synthetic-ci-password@127.0.0.1:5432/spardhaai_restore" python scripts/postgres_restore_drill.py verify
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt pip-audit
+      - run: pip-audit --local --strict --progress-spinner off
