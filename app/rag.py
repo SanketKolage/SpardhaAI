@@ -32,6 +32,8 @@ def reviewed_docs(db):
     for s in db.query(Source).filter_by(reviewed=True).order_by(Source.id).yield_per(100):
         yield SimpleNamespace(id=s.id,title=s.title,body=s.body,url=s.url,kind='source',source_reference=s.url or s.title)
     for q in db.query(Question).filter_by(reviewed=True).order_by(Question.id).yield_per(100):
+        # A text-only tutor cannot safely answer a figure-dependent question.
+        if q.media is not None:continue
         if q.source in ('Original illustrative sample; not official','Archived illustrative sample'):continue
         try:
             opts=json.loads(q.options)

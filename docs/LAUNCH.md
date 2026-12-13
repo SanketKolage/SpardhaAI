@@ -1,37 +1,30 @@
-# Commercial readiness checklist (not yet complete)
+# SpardhaAI 0.8 — owner launch checklist
 
-## Already implemented in this codebase
-- [x] Independent backend+frontend server, local runnable code, mobile responsive layout
-- [x] English/Marathi UI, questions and explanations
-- [x] Server-grade password hashing, signed tokens, user data isolation, admin-only controls
-- [x] Practice sessions, mock timer, server-side result verification, analytics, study planner
-- [x] Reviewed-only retrieval (lexical prototype), Gemini first + OpenAI fallback
-- [x] Test-mode Razorpay order creation, payment signature and provider capture verification
-- [x] Review workflow for MCQs and sources, audit trail
-- [x] Automated API tests
+## Application features
+- Independent FastAPI/SQLAlchemy application and bilingual responsive frontend, deployed via the connected Render service. GitHub Actions runs API regression and Chromium smoke tests.
+- Student auth, student-isolated practice/attempts, mock tests, analytics, planner, admin moderation, official-updates feed with freshness/error information.
+- CPU-only hybrid retrieval (BM25 + hashed character-vector ranking), exact reviewed question retrieval and bounded arithmetic. This is an extractive tutor, not an offline generative LLM. Diagram questions are excluded from text-only answer retrieval. Remote Gemini/OpenAI/embeddings remain explicit opt-in and may cost money.
+- Test-mode Razorpay orders, signed webhook/capture checks, recurring test subscription lifecycle and server-enforced plan entitlements. No live payments. Free/Premium/Pro limits are respectively 20/60/100 questions per session, 2/5/15 mocks per day and 5/30/80 tutor questions per day, reset at midnight IST.
+- Reviewed questions are the default. Illustrative content is separate and opt-in. The existence of a draft, hash, or answer-key match does not make it reviewed.
 
-## Must finish before accepting paying students
-- [ ] GitHub repository source push and independent cloud deployment (currently not deployed)
-- [ ] Production PostgreSQL instance, migration strategy (Alembic), backup restore drill
-- [ ] Real email verification, password reset, refresh/revocation and abuse controls
-- [ ] Redis-backed rate limiting, request tracing, health monitoring, error alerts
-- [ ] Secure and fully tested recurring Razorpay subscriptions including webhook signature verification, retries, failed payments, cancellation, invoices, refunds and entitlement gates
-- [ ] Verified and licensed comprehensive question bank, exam-year categories, official answer keys where applicable
-- [ ] Verified and appropriately licensed full-text materials; vector embedding/RAG indexing rather than current lexical retrieval
-- [ ] Quality evaluation for Marathi/English AI answers, prompt injection and hallucination tests
-- [ ] Daily current-affairs ingestion pipeline with publisher permission and human review
-- [ ] Educator-led content QA, data retention policy, privacy policy, refund policy, terms, accessibility and security review
-- [ ] End-to-end browser testing on phones, load tests, vulnerability testing
-- [ ] Budget alerts and strict AI usage quotas to prevent unexpected charges
+## Review prepared MPSC content (owner only)
+The batch-32 private checkpoint contains 700 slots for seven Group B/C or Group C Set A papers (2018, 2019, 2021–2025). 683 source-matched records (673 text, 10 diagrams) are ready for owner review: 491 direct publisher-viewer matches and 192 supplied/mirror-only matches. 16 cancelled and one defective source item are excluded. These counts are private preparation, not live publication. The private hash-only catalog is delivered separately and installed through the authenticated admin UI; the public repository contains neither catalog nor transcriptions nor images. Talathi and other exams remain a separate repair/verification queue.
 
-## Required secrets, entered ONLY into hosting provider's secret manager
-- `SECRET_KEY`: cryptographic app secret
-- `DATABASE_URL`: PostgreSQL connection URL
-- `GEMINI_API_KEY` and/or `OPENAI_API_KEY`: AI inference providers, optional until verified content exists
-- `RAZORPAY_KEY_ID` (rzp_test_*) and `RAZORPAY_KEY_SECRET`: test order creation only
-- Administrator access is granted through the trusted server shell only.
+1. Independently verify the owner's identity and grant admin through a trusted server shell: `python -m app.manage EMAIL --verified-owner`. Never promote an account solely on a supplied email.
+2. Extract the private review ZIP; sign in as admin and open Admin → Source-bound MPSC review bank. Install the private `mpsc_review_catalog.json` first, then select only the 28 `review-bank-NN.json` files (not the manifest). Batches are atomic and resumable; duplicates are skipped. Do not share the private archive publicly.
+3. Compare each paper and booklet, all four Marathi/English choices and stem, the final key, and diagram (where present). Confirm permitted commercial usage. For mirror-only evidence, independently locate and enter the official MPSC document URL. The UI requires explicit checks; no bulk approval. Mistakes stay private; previously published items can be withdrawn.
+4. After approval, the reviewed question is included in year-specific practice/mock tests. The answer key is not an explanation; no reasoning is invented. For textual corrections, regenerate a corrected packet and versioned catalog after rechecking evidence rather than editing a pinned question.
 
-No real Razorpay charges are permitted by this implementation. **Do not substitute live keys.**
+Offline regeneration: `python scripts/prepare_review_bank.py /private/SpardhaAI-batch32-checkpoint.zip /private/new-review-bank --catalog /private/mpsc_review_catalog.json`. This fails if the pinned catalog does not match. It does not touch a database.
 
-## Security patch
-Registration no longer grants admin by email. Verify ownership independently and run `python -m app.manage EMAIL --verified-owner` in a trusted server shell. Existing databases require an audit of previously granted administrators. Fixed HTTP request class collision and duplicate verification extending expiry. These changes do not constitute a full security audit.
+## Launch gates (not approved)
+- [ ] Owner completes content review and confirms redistribution rights; exam coverage must match advertised scope.
+- [ ] Check durable PostgreSQL, expiry/retention, backup and restoration, migration procedure and production capacity. Free hosting may sleep and free databases may expire; do not promise uptime or unlimited concurrent students.
+- [ ] Verified transactional email sender and account-recovery delivery test; configure `RESEND_API_KEY`, `SMTP_FROM`, HTTPS `APP_PUBLIC_URL`. Enable `REQUIRE_VERIFIED_EMAIL=true` only after successful email delivery and user-access migration.
+- [ ] Independently confirm owner account access and audit administrators, security and privacy (including consent, deletion, retention), accessibility, terms and refund policy.
+- [ ] Owner explicitly approves any external generative AI provider and cost controls. Local extractive tutor works with verified content without API keys; paid inference is not enabled by this release.
+- [ ] Razorpay test credentials/webhook/plan IDs configured via secret manager; run actual test checkout, renew, cancel and refund. Owner approval, compliant policies, merchant onboarding and a separately reviewed live-payment release are required before charging money. Never substitute live keys.
+- [ ] Confirm official news sources, timestamps and refresh logs. Refresh starts at startup and runs while the free web service is awake; continuous delivery is not guaranteed without an always-on scheduler.
+- [ ] Run load/security/backup recovery tests on the target production infrastructure. Regression tests are not an independent security audit.
+
+Admin → Launch readiness shows actual staged/published counts, database type, email configuration, checkout and AI settings. It deliberately never claims commercial launch approval. No owner credentials, PDFs, private data, or production secrets belong in GitHub.

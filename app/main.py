@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, Text, Boolean, UniqueConstraint, func, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import DeclarativeBase, sessionmaker, Session
+from sqlalchemy.orm import DeclarativeBase, sessionmaker, Session, relationship
 
 ROOT=Path(__file__).resolve().parents[1]
 SECRET_KEY=os.getenv('SECRET_KEY','')
@@ -52,6 +52,14 @@ class Question(Base):
     explanation_mr=Column(Text,nullable=False)
     reviewed=Column(Boolean,nullable=False,default=False)
     source=Column(String(300),nullable=False,default='Original illustrative sample; not official')
+    media=relationship('QuestionMedia',uselist=False,lazy='selectin')
+class QuestionMedia(Base):
+    __tablename__='question_media'
+    question_id=Column(Integer,ForeignKey('questions.id'),primary_key=True)
+    sha256=Column(String(64),nullable=False)
+    png_b64=Column(Text,nullable=False)
+    alt_en=Column(String(500),nullable=False)
+    alt_mr=Column(String(500),nullable=False)
 class Attempt(Base):
     __tablename__='attempts'
     id=Column(Integer,primary_key=True)
@@ -113,7 +121,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 Base.metadata.create_all(engine)
-app=FastAPI(title='SpardhaAI API',version='0.7.1',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.8.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -223,8 +231,9 @@ def login(v:Login,db:Session=Depends(db_session)):
     return {'token':token(u),'user':{'id':u.id,'email':u.email,'name':u.name,'is_admin':u.is_admin}}
 @app.get('/api/me')
 def me(u:User=Depends(current_user),db:Session=Depends(db_session)):
-    sub=db.query(Subscription).filter_by(user_id=u.id).first()
-    return {'id':u.id,'name':u.name,'email':u.email,'is_admin':u.is_admin,'plan':sub.plan if sub and sub.expires_at and sub.expires_at>datetime.utcnow() else 'free','status':sub.status if sub and sub.expires_at and sub.expires_at>datetime.utcnow() else 'inactive'}
+    from .entitlements import active_plan,limits_for
+    plan=active_plan(db,u.id)
+    return {'id':u.id,'name':u.name,'email':u.email,'is_admin':u.is_admin,'plan':plan,'status':'active' if plan!='free' else 'inactive','learning_limits':limits_for(db,u.id)}
 
 SAMPLES=[
 ('Mathematics','What is 15% of 240?','२४० चे १५% किती?',['24','36','42','48'],1,'240 × 15 / 100 = 36.','२४० × १५ / १०० = ३६.'),
@@ -242,12 +251,19 @@ with SessionLocal() as db:
             db.add(Question(subject=subject,en=en,mr=mr,options=json.dumps(options,ensure_ascii=False),correct=correct,explanation_en=ex_en,explanation_mr=ex_mr,exam='All MPSC',reviewed=False))
         db.commit()
 
-def public_question(q): return {'id':q.id,'subject':q.subject,'exam':q.exam,'en':q.en,'mr':q.mr,'options':json.loads(q.options),'reviewed':q.reviewed,'source':q.source}
+def public_question(q):
+    data={'id':q.id,'subject':q.subject,'exam':q.exam,'en':q.en,'mr':q.mr,'options':json.loads(q.options),'reviewed':q.reviewed,'source':q.source}
+    if q.media is not None:
+        data['diagram']={'data_uri':'data:image/png;base64,'+q.media.png_b64,'alt_en':q.media.alt_en,'alt_mr':q.media.alt_mr,'sha256':q.media.sha256}
+    return data
 @app.get('/api/questions')
-def questions(exam:str='All MPSC',subject:str='',limit:int=20,demo:bool=False,db:Session=Depends(db_session),u:User=Depends(current_user)):
+def questions(exam:str='All MPSC',subject:str='',limit:int=20,demo:bool=False,year:str='',db:Session=Depends(db_session),u:User=Depends(current_user)):
     from .features import eligible
-    q=eligible(db,exam,subject,demo)
-    rows=q.order_by(Question.id).limit(min(max(limit,1),100)).all()
+    from .entitlements import limits_for
+    cap=limits_for(db,u.id)['practice_questions']
+    if limit>cap:raise HTTPException(403,f'Your plan allows up to {cap} questions per practice session')
+    q=eligible(db,exam,subject,demo,year)
+    rows=q.order_by(Question.id if demo else func.random()).limit(min(max(limit,1),cap)).all()
     return {'questions':[public_question(x) for x in rows],'notice':'Illustrative sample questions, not official.' if demo else 'Admin-reviewed content only.'}
 class Answer(BaseModel): question_id:int;selected:int=Field(ge=0,le=3);nonce:str|None=Field(default=None,pattern=r'^[A-Za-z0-9_-]{8,64}$')
 @app.post('/api/attempts')
@@ -326,10 +342,9 @@ class TutorPrompt(BaseModel): question:str=Field(min_length=3,max_length=1000);l
 def tutor(v:TutorPrompt,u:User=Depends(current_user),db:Session=Depends(db_session)):
     if v.language not in ('en','mr'):raise HTTPException(422,'Unsupported language')
     db.query(User).filter_by(id=u.id).with_for_update().one()
-    sub=db.query(Subscription).filter_by(user_id=u.id).first()
-    plan=sub.plan if sub and sub.status=='active' and sub.expires_at and sub.expires_at>datetime.utcnow() else 'free'
-    quota={'free':5,'premium':30,'pro':80}.get(plan,5)
-    if db.query(Audit).filter(Audit.actor_id==u.id,Audit.action=='tutor_request',Audit.created_at>=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)).count()>=quota:raise HTTPException(429,'Daily tutor quota reached')
+    from .entitlements import limits_for,day_start_utc
+    quota=limits_for(db,u.id)['tutor_per_day']
+    if db.query(Audit).filter(Audit.actor_id==u.id,Audit.action=='tutor_request',Audit.created_at>=day_start_utc()).count()>=quota:raise HTTPException(429,'Daily tutor quota reached (resets at midnight IST)')
     db.add(Audit(actor_id=u.id,action='tutor_request',details=''));db.commit()
     from .rag import retrieve_hits,remote_allowed
     from .local_rag import local_answer,citation
@@ -389,6 +404,8 @@ def add_question(v:QuestionInput,u:User=Depends(admin),db:Session=Depends(db_ses
 def review_question(qid:int,u:User=Depends(admin),db:Session=Depends(db_session)):
     q=db.get(Question,qid)
     if not q:raise HTTPException(404,'Missing question')
+    from .review_bank import ReviewBankEntry
+    if db.query(ReviewBankEntry).filter_by(question_id=qid).first():raise HTTPException(422,'Use the source-bound review bank to approve this question')
     if q.source=='Original illustrative sample; not official':raise HTTPException(422,'Demo questions cannot be published as official content; edit the verified source first')
     q.reviewed=True;db.add(Audit(actor_id=u.id,action='review_question',details=str(qid)));db.commit();return {'id':qid,'reviewed':True}
 @app.post('/api/admin/sources')
@@ -463,8 +480,8 @@ def billing_status(u:User=Depends(current_user),db:Session=Depends(db_session)):
 def health(db:Session=Depends(db_session)):
     try:db.execute(text('SELECT 1'))
     except Exception:raise HTTPException(503,'Database unavailable')
-    return {'status':'ok','release':'0.7.1','payment_mode':'test_only'}
-from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds
+    return {'status':'ok','release':'0.8.0','payment_mode':'test_only'}
+from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')
 def index():return FileResponse(ROOT/'static'/'index.html')

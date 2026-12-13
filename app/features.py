@@ -38,16 +38,28 @@ class StartMock(BaseModel):
     subject:str=Field(default='',max_length=64)
     count:int=Field(default=20,ge=1,le=100)
     demo:bool=False
+    year:str=Field(default='',max_length=4)
 
-def eligible(db,exam='All MPSC',subject='',demo=False):
+def eligible(db,exam='All MPSC',subject='',demo=False,year=''):
     q=db.query(Question).filter(Question.source=='Original illustrative sample; not official' if demo else Question.reviewed.is_(True))
     if exam!='All MPSC' and not demo:q=q.filter(Question.exam.in_([exam,'All MPSC']+(['Group B/C'] if exam in ('Group B','Group C') else [])))
     if subject:q=q.filter_by(subject=subject)
+    if year:
+        from .pyq_packet import YEARS
+        from .review_bank import ReviewBankEntry
+        if year not in YEARS or demo:raise HTTPException(422,'Invalid PYQ year filter')
+        q=q.join(ReviewBankEntry,ReviewBankEntry.question_id==Question.id).filter(ReviewBankEntry.year==year)
     return q
 
 @app.post('/api/mocks')
 def start_mock(v:StartMock,u=Depends(current_user),db=Depends(db_session)):
-    rows=eligible(db,v.exam,v.subject,v.demo).all()
+    from .entitlements import limits_for,day_start_utc
+    db.query(User).filter_by(id=u.id).with_for_update().one()
+    limits=limits_for(db,u.id)
+    if v.count>limits['mock_questions']:raise HTTPException(403,f'Your plan allows up to {limits["mock_questions"]} questions per mock')
+    if db.query(MockSession).filter(MockSession.user_id==u.id,MockSession.started>=day_start_utc()).count()>=limits['mocks_per_day']:
+        raise HTTPException(429,'Daily mock quota reached (resets at midnight IST)')
+    rows=eligible(db,v.exam,v.subject,v.demo,v.year).all()
     if not rows:raise HTTPException(404,'No reviewed questions for this filter. Try another subject or exam.')
     rows=random.sample(rows,min(len(rows),v.count))
     snap=[dict(public_question(q),correct=q.correct,explanation_en=q.explanation_en,explanation_mr=q.explanation_mr) for q in rows]
@@ -129,6 +141,8 @@ def edit_question(qid:int,v:QuestionInput,u=Depends(admin),db=Depends(db_session
     q=db.get(Question,qid)
     if not q:raise HTTPException(404,'Question missing')
     from .pyq import PYQPublication
+    from .review_bank import ReviewBankEntry
+    if db.query(ReviewBankEntry).filter_by(question_id=qid).first():raise HTTPException(422,'Source-bound review packet is immutable; unpublish it for correction')
     if db.query(PYQPublication).filter_by(question_id=qid).first():raise HTTPException(422,'Source-matched PYQ is immutable; unpublish it if correction is required')
     for k,x in v.model_dump(exclude={'options'}).items():setattr(q,k,x)
     q.options=json.dumps(v.options,ensure_ascii=False);q.reviewed=False

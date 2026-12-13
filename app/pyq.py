@@ -69,6 +69,8 @@ def publish(batch,db):
     created=0;existing=0
     for r in batch.records:
         if not r.visual_review or r.year not in PAIRS:raise ValueError('Explicit visual review and supported pair required')
+        from .review_bank import ReviewBankEntry
+        if db.get(ReviewBankEntry,f'{r.year}:A:{r.number}'):raise ValueError('This question is staged in the source-bound review bank; approve it there')
         paper,key,exam,date=PAIRS[r.year]
         page=db.query(ImportPage).filter_by(source=PREFIX+paper,page=r.page,kind='paper').first()
         kp=1 if r.number<=50 else 2

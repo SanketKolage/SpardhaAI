@@ -1,0 +1,16 @@
+'use strict';
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const path=require('node:path'),base=path.join(__dirname,'../static');
+const calls=[],alerts=[];
+const c=vm.createContext({S:{lang:'en',page:'admin'},L:(x)=>x,E:x=>String(x??'').replace(/[&<>"']/g,y=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[y])),api:async(p,m,b)=>{calls.push({p,m,b});return {inserted:b.records.length}},alert:x=>alerts.push(x),render:()=>{},document:{getElementById:()=>null}});
+vm.runInContext(fs.readFileSync(path.join(base,'review-bank.js'),'utf8'),c);
+assert.equal(c.questionDiagram({diagram:{data_uri:'javascript:alert(1)',alt_en:'x'}}),'');
+assert.ok(c.questionDiagram({diagram:{data_uri:'data:image/png;base64,AAAA',alt_en:'<unsafe>'}}).includes('&lt;unsafe&gt;'));
+assert.throws(()=>c.bankBatch({records:[]}));
+assert.throws(()=>c.bankBatch({catalog_version:'x',records:Array(26).fill({})}));
+assert.equal(c.bankBatch({catalog_version:'x',records:[{}]}).records.length,1);
+const panel=c.reviewBankPanel({rows:[],total:0},{catalog_total:683,staged:0,published_source_bound:0});
+assert.ok(panel.includes('Stage private package')&&panel.includes('683')&&panel.includes('owner review'));
+const app=fs.readFileSync(path.join(base,'app.js'),'utf8');
+assert.ok(app.includes('questionDiagram(q)')&&app.includes('yearFilter')&&app.includes('bankListPath()'));
+console.log('Review bank UI and safe diagram rendering PASS');

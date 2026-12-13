@@ -433,3 +433,104 @@ def test_local_calculation_tutor_without_sources(client,monkeypatch):
     mr=client.post('/api/tutor',headers=h,json={'question':'५०० च्या २० टक्के किती?','language':'mr'}).json()
     assert mr['mode']=='local_calculated' and '100' in mr['answer'] and 'पडताळणी नाही' in mr['answer']
     assert client.post('/api/tutor',headers=h,json={'question':'What is the capital of Mars?'}).json()['mode']=='no_verified_sources'
+
+# Synthetic test records only. Actual PYQ transcriptions remain private.
+def synthetic_bank_packet(year='2025',number=1,diagram=False,mirror=False):
+    from app.pyq_packet import packet_digest,DIRECT,MIRROR,hash_bytes
+    import base64,struct,zlib
+    p={'year':year,'number':number,'booklet':'A','exam':'Group B/C' if year=='2023' else 'Group C','subject':'Geography','page':3,
+       'en':f'Synthetic review test question {number}','mr':f'केवळ चाचणीसाठी प्रश्न {number}',
+       'options_en':['one','two','three','four'],'options_mr':['एक','दोन','तीन','चार'],
+       'options':['one / एक','two / दोन','three / तीन','four / चार'],'correct':1,
+       'paper':f'private/{year} synthetic test paper.pdf','paper_sha':'a'*64,'key':f'private/{year} synthetic test key.pdf','key_sha':'b'*64,
+       'key_page':1,'key_entry':f'{number} 2 1 3 4','evidence_status':MIRROR if mirror else DIRECT,
+       'evidence_url':'https://example.test/synthetic-key.pdf' if mirror else 'https://mpsc.gov.in/answer_keys_of_examinations/45','diagram':None}
+    if diagram:
+        def chunk(t,b):return struct.pack('>I',len(b))+t+b+struct.pack('>I',zlib.crc32(t+b)&0xffffffff)
+        data=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',1,1,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b'\x00\xff\xff\xff'))+chunk(b'IEND',b'')
+        p['diagram']={'sha256':hash_bytes(data),'alt_en':'Synthetic figure only','alt_mr':'केवळ चाचणी आकृती','png_b64':base64.b64encode(data).decode('ascii')}
+    p['digest']=packet_digest(p);return p
+
+def bank_catalog_payload(packets):
+    from app.pyq_packet import item_key,CATALOG_VERSION
+    return {'version':CATALOG_VERSION,'items':{item_key(p):[p['digest'],p['evidence_status'],'image' if p['diagram'] else 'text'] for p in packets}}
+
+def bank_approval(p,**updates):
+    return {'digest':p['digest'],'checked_paper':True,'checked_options_and_text':True,'checked_final_key':True,'checked_content_rights':True,'checked_diagram':True,**updates}
+
+def test_source_bound_review_bank_e2e(client,monkeypatch):
+    from app.pyq_packet import CATALOG_VERSION,packet_digest,item_key
+    from copy import deepcopy
+    adm=reg(client,'admin@example.com');student=reg(client,'bankstudent@example.com')
+    text=synthetic_bank_packet(number=1);fig=synthetic_bank_packet(number=2,diagram=True);mirror=synthetic_bank_packet(year='2019',number=3,mirror=True)
+    packets=[text,fig,mirror]
+    catalog=bank_catalog_payload(packets)
+    assert client.post('/api/admin/review-bank/catalog',json=catalog,headers=student).status_code==403
+    assert client.post('/api/admin/review-bank/stage',json={'catalog_version':CATALOG_VERSION,'records':packets},headers=adm).status_code==422
+    resp=client.post('/api/admin/review-bank/catalog',json=catalog,headers=adm)
+    assert resp.status_code==200,resp.text
+    assert client.post('/api/admin/review-bank/catalog',json=catalog,headers=adm).json()['already_installed']
+    assert client.post('/api/admin/review-bank/catalog',json=bank_catalog_payload([text]),headers=adm).status_code==409
+    payload={'catalog_version':CATALOG_VERSION,'records':packets}
+    assert client.post('/api/admin/review-bank/stage',json=payload,headers=student).status_code==403
+    assert client.get('/api/admin/review-bank',headers=student).status_code==403
+    bad=deepcopy(text);bad['en']='Tampered synthetic question';bad['digest']=packet_digest(bad)
+    assert client.post('/api/admin/review-bank/stage',json={'catalog_version':CATALOG_VERSION,'records':[fig,bad]},headers=adm).status_code==422
+    assert client.get('/api/admin/review-bank',headers=adm).json()['total']==0
+    staged=client.post('/api/admin/review-bank/stage',json=payload,headers=adm)
+    assert staged.status_code==200,staged.text
+    assert staged.json()=={'inserted':3,'already_staged':0,'published':0}
+    assert client.post('/api/admin/review-bank/stage',json=payload,headers=adm).json()['already_staged']==3
+    assert client.get('/api/questions?year=2025',headers=student).json()['questions']==[]
+    assert client.get('/api/admin/launch-readiness',headers=student).status_code==403
+    detail=client.get('/api/admin/review-bank/'+item_key(fig),headers=adm).json()
+    assert detail['question']['diagram']['data_uri'].startswith('data:image/png;base64,')
+    assert detail['status']=='pending'
+    assert client.patch('/api/admin/questions/'+str(detail['question_id'])+'/review',headers=adm).status_code==422
+    route='/api/admin/review-bank/'+item_key(fig)+'/approve'
+    assert client.post(route,json=bank_approval(fig,checked_diagram=False),headers=adm).status_code==422
+    assert client.post(route,json=bank_approval(fig),headers=student).status_code==403
+    assert client.post('/api/admin/review-bank/'+item_key(mirror)+'/approve',json=bank_approval(mirror),headers=adm).status_code==422
+    assert client.post('/api/admin/review-bank/'+item_key(mirror)+'/approve',json=bank_approval(mirror,official_key_reference='https://mpsc.gov.in.evil.test/key'),headers=adm).status_code==422
+    for p in (text,fig):
+        r=client.post('/api/admin/review-bank/'+item_key(p)+'/approve',json=bank_approval(p),headers=adm)
+        assert r.status_code==200,r.text
+        assert r.json()['reviewed'] is True
+    qs=client.get('/api/questions?year=2025&exam=Group%20C',headers=student).json()['questions']
+    assert len(qs)==2 and all('correct' not in q for q in qs)
+    photo=next(q for q in qs if 'diagram' in q)
+    assert photo['id']==detail['question_id']
+    assert client.get('/api/questions?year=2019',headers=student).json()['questions']==[]
+    m=client.post('/api/mocks',json={'year':'2025','exam':'Group C','count':2},headers=student)
+    assert m.status_code==200,m.text
+    assert any(q.get('diagram') for q in m.json()['questions']) and all('correct' not in q for q in m.json()['questions'])
+    # Diagram questions are deliberately excluded from the text-only tutor.
+    a=client.post('/api/tutor',json={'question':text['en']},headers=student).json()
+    assert a['mode']=='local_exact_question'
+    d=client.post('/api/tutor',json={'question':fig['en']},headers=student).json()
+    assert d['mode']!='local_exact_question'
+    assert client.patch('/api/admin/questions/'+str(photo['id'])+'/unpublish',headers=adm).status_code==200
+    assert all(q['id']!=photo['id'] for q in client.get('/api/questions?year=2025',headers=student).json()['questions'])
+    readiness=client.get('/api/admin/launch-readiness',headers=adm).json()
+    assert readiness['published_source_bound']==1 and readiness['pending_owner_review']==2 and readiness['commercial_launch_approved'] is False
+
+def test_learning_entitlements_are_enforced(client):
+    from app.main import Subscription
+    from datetime import datetime,timedelta
+    h=reg(client,'planstudent@example.com')
+    me=client.get('/api/me',headers=h).json();assert me['learning_limits']['practice_questions']==20
+    assert client.get('/api/questions?demo=true&limit=100',headers=h).status_code==403
+    assert client.post('/api/mocks',json={'demo':True,'count':100},headers=h).status_code==403
+    for _ in range(2):
+        assert client.post('/api/mocks',json={'demo':True,'count':2},headers=h).status_code==200
+    assert client.post('/api/mocks',json={'demo':True,'count':2},headers=h).status_code==429
+    with SessionLocal() as db:
+        sub=db.query(Subscription).filter_by(user_id=me['id']).one()
+        sub.plan='premium';sub.status='active';sub.expires_at=datetime.utcnow()+timedelta(days=1);db.commit()
+    assert client.get('/api/me',headers=h).json()['learning_limits']['practice_questions']==60
+    assert client.get('/api/questions?demo=true&limit=60',headers=h).status_code==200
+    assert client.post('/api/mocks',json={'demo':True,'count':2},headers=h).status_code==200
+    with SessionLocal() as db:
+        sub=db.query(Subscription).filter_by(user_id=me['id']).one();sub.status='refunded';db.commit()
+    assert client.get('/api/me',headers=h).json()['plan']=='free'
+    assert client.get('/api/questions?demo=true&limit=60',headers=h).status_code==403
