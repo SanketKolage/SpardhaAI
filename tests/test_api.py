@@ -335,7 +335,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.11.1'
+    assert health.status_code==200 and health.json()['release']=='0.12.0'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -772,3 +772,115 @@ def test_legacy_fingerprint_backfill_preserves_existing_publication(client):
     assert summary['evidence_flags']['duplicate_text_review']==1
     assert summary['evidence_status']=={'printed_compilation_only':1,'missing_structured_evidence':1}
     assert client.get('/api/questions?exam=Talathi',headers=adm).json()['questions'][0]['id']==q.id
+
+def test_live_checkout_gate_and_test_entitlement_isolation(client,monkeypatch):
+    from app import live_billing
+    from app.main import Subscription
+    from datetime import datetime,timedelta
+    h=reg(client,'live-gate@example.com');adm=reg(client,'admin@example.com')
+    monkeypatch.setenv('SPARDHAAI_PAYMENT_MODE','live')
+    monkeypatch.setenv('RAZORPAY_LIVE_KEY_ID','rzp_live_SyntheticTestOnly')
+    monkeypatch.setenv('RAZORPAY_LIVE_KEY_SECRET','synthetic-secret')
+    monkeypatch.setenv('RAZORPAY_LIVE_WEBHOOK_SECRET','synthetic-webhook')
+    monkeypatch.setenv('RAZORPAY_KEY_ID','rzp_test_SyntheticTestOnly')
+    monkeypatch.setenv('RAZORPAY_KEY_SECRET','test-secret')
+    monkeypatch.setattr(live_billing,'provider',lambda *a,**k: (_ for _ in ()).throw(AssertionError('Never contact provider when blocked')))
+    with SessionLocal() as db:
+        uid=db.query(User).filter_by(email='live-gate@example.com').one().id
+        s=db.query(Subscription).filter_by(user_id=uid).one()
+        s.plan='pro';s.status='active';s.expires_at=datetime.utcnow()+timedelta(days=30);db.commit()
+    assert client.get('/api/billing/status',headers=h).json()['plan']=='free'
+    assert client.get('/api/me',headers=h).json()['plan']=='free'
+    request={'plan':'premium','accepted_terms':True,'policy_version':live_billing.POLICY_VERSION}
+    assert client.post('/api/billing/live/order',headers=h,json=request).status_code==503
+    assert client.post('/api/billing/order',headers=h,json={'plan':'premium'}).status_code==403
+    assert client.post('/api/billing/recurring',headers=h,json={'plan':'premium'}).status_code==403
+    assert client.get('/api/admin/billing/readiness',headers=h).status_code==403
+    readiness=client.get('/api/admin/billing/readiness',headers=adm).json()
+    assert not readiness['ready'] and not readiness['checks']['checkout_switch']
+    assert 'synthetic-secret' not in json.dumps(readiness)
+    assert client.get('/policies').status_code==200 and 'Draft for owner review' in client.get('/policies').text
+
+def test_live_capture_reconcile_refund_and_mode_separation(client,monkeypatch):
+    import hmac,hashlib
+    from datetime import datetime,timedelta
+    from app import live_billing
+    from app.accounts import AccountVerification
+    from app.main import Subscription
+    h=reg(client,'livebuyer@example.com');other=reg(client,'otherbuyer@example.com');adm=reg(client,'admin@example.com')
+    monkeypatch.setenv('SPARDHAAI_PAYMENT_MODE','live')
+    # Synthetic credentials and mocked provider exclusively; no real network call.
+    monkeypatch.setenv('RAZORPAY_LIVE_KEY_ID','rzp_live_SyntheticTestOnly')
+    monkeypatch.setenv('RAZORPAY_LIVE_KEY_SECRET','synthetic-secret')
+    monkeypatch.setenv('RAZORPAY_LIVE_WEBHOOK_SECRET','synthetic-webhook')
+    monkeypatch.setattr(live_billing,'gates',lambda db:{'ready':True,'checks':{},'mode':'live','reviewed_questions':100,'minimum_reviewed_questions':100})
+    payments={};orders={};calls=[]
+    def provider(path,payload=None):
+        calls.append(path)
+        if path=='orders':
+            oid='order_LiveExample'+str(len(orders)+1)
+            orders[oid]={'id':oid,**payload}
+            return orders[oid]
+        if path.startswith('orders/') and path.endswith('/payments'):
+            oid=path.split('/')[1];return {'items':[p for p in payments.values() if p['order_id']==oid]}
+        return dict(payments[path.split('/')[-1]])
+    monkeypatch.setattr(live_billing,'provider',provider)
+    purchase={'plan':'premium','accepted_terms':True,'policy_version':live_billing.POLICY_VERSION}
+    assert client.post('/api/billing/live/order',headers=h,json=purchase).status_code==403
+    with SessionLocal() as db:
+        uid=db.query(User).filter_by(email='livebuyer@example.com').one().id
+        db.add(AccountVerification(user_id=uid,verified_at=datetime.utcnow()));db.commit()
+    assert client.post('/api/billing/live/order',headers=h,json={**purchase,'accepted_terms':False}).status_code==422
+    assert client.post('/api/billing/live/order',headers=h,json={**purchase,'policy_version':'old'}).status_code==422
+    o=client.post('/api/billing/live/order',headers=h,json=purchase)
+    assert o.status_code==200,o.text
+    oid=o.json()['order_id'];assert o.json()['amount']==14900 and o.json()['mode']=='live'
+    assert client.post('/api/billing/live/order',headers=h,json=purchase).json()['order_id']==oid
+    assert calls.count('orders')==1
+    assert client.post('/api/billing/live/order',headers=h,json={**purchase,'plan':'pro'}).status_code==409
+    assert client.get('/api/billing/status',headers=h).json()['active'] is False
+    pid='pay_LiveExample1';payments[pid]={'id':pid,'order_id':oid,'amount':14900,'currency':'INR','status':'authorized','amount_refunded':0}
+    sig=hmac.new(b'synthetic-secret',(oid+'|'+pid).encode(),hashlib.sha256).hexdigest()
+    verify={'order_id':oid,'payment_id':pid,'signature':sig}
+    assert client.post('/api/billing/live/verify',headers=other,json=verify).status_code==404
+    assert client.post('/api/billing/live/verify',headers=h,json={**verify,'signature':'0'*64}).status_code==400
+    assert client.post('/api/billing/live/verify',headers=h,json=verify).status_code==409
+    payments[pid]['status']='captured';payments[pid]['amount']=29900
+    assert client.post('/api/billing/live/verify',headers=h,json=verify).status_code==409
+    payments[pid]['amount']=14900
+    def hook(eid,kind,pid,secret=b'synthetic-webhook'):
+        entity={'id':pid} if kind=='payment.captured' else {'payment_id':pid,'id':'rfnd_Synthetic','amount':payments[pid]['amount_refunded'],'status':'processed'}
+        raw=json.dumps({'event':kind,'payload':{'payment' if kind=='payment.captured' else 'refund':{'entity':entity}}}).encode()
+        return client.post('/api/billing/live/webhook',content=raw,headers={'X-Razorpay-Signature':hmac.new(secret,raw,hashlib.sha256).hexdigest(),'X-Razorpay-Event-Id':eid})
+    assert hook('evt_bad','payment.captured',pid,b'wrong').status_code==400
+    assert hook('evt_one','payment.captured',pid).status_code==200
+    first=client.post('/api/billing/live/verify',headers=h,json=verify).json()
+    assert first['state']=='paid' and first['mode']=='live'
+    assert hook('evt_one','payment.captured',pid).json()['duplicate']
+    assert client.post('/api/billing/live/verify',headers=h,json=verify).json()==first
+    assert client.get('/api/billing/status',headers=h).json()['plan']=='premium'
+    assert client.get('/api/billing/history',headers=other).json()==[]
+    o2=client.post('/api/billing/live/order',headers=h,json={**purchase,'plan':'pro'}).json()
+    oid2=o2['order_id'];pid2='pay_LiveExample2'
+    payments[pid2]={'id':pid2,'order_id':oid2,'amount':29900,'currency':'INR','status':'captured','amount_refunded':0}
+    result=client.post('/api/billing/live/reconcile',headers=h,json={'order_id':oid2}).json()
+    assert result['state']=='paid' and result['access_from']==first['expires_at']
+    assert client.get('/api/billing/status',headers=h).json()['plan']=='premium'
+    assert client.post('/api/billing/live/reconcile',headers=other,json={'order_id':oid2}).status_code==404
+    # Pause new checkouts; reconciliation remains enabled.
+    monkeypatch.setattr(live_billing,'gates',lambda db:{'ready':False,'checks':{}})
+    assert client.post('/api/billing/live/order',headers=h,json=purchase).status_code==503
+    payments[pid]['amount_refunded']=500
+    assert hook('evt_partial','refund.processed',pid).status_code==200
+    assert client.get('/api/billing/status',headers=h).json()['plan']=='premium'
+    payments[pid]['amount_refunded']=14900;payments[pid]['status']='refunded'
+    assert hook('evt_refund','refund.processed',pid).status_code==200
+    # A replay cannot restore the refunded grant, and the separate queued Pro grant remains intact.
+    payments[pid]['amount_refunded']=0;payments[pid]['status']='captured'
+    assert hook('evt_old','payment.captured',pid).status_code==200
+    history=client.get('/api/billing/history',headers=h).json()
+    assert next(x for x in history if x['order_id']==oid)['state']=='refunded'
+    assert next(x for x in history if x['order_id']==oid2)['state']=='paid'
+    assert client.get('/api/billing/status',headers=h).json()['plan']=='free'
+    assert client.get('/api/admin/billing/live-orders',headers=h).status_code==403
+    assert len(client.get('/api/admin/billing/live-orders',headers=adm).json())==2

@@ -133,7 +133,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 ensure_schema()
-app=FastAPI(title='SpardhaAI API',version='0.11.1',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.12.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -184,7 +184,7 @@ async def limit(request:Request,call_next):
         try:size=int(request.headers.get('content-length','0') or '0')
         except ValueError:return secure_headers(JSONResponse({'detail':'Invalid content length'},status_code=400),request)
         if size<0 or size>8_000_000:return secure_headers(JSONResponse({'detail':'Request too large'},status_code=413),request)
-    if path.startswith(('/api/auth/','/api/tutor','/api/billing/','/api/account/')) and path!='/api/billing/webhook':
+    if path.startswith(('/api/auth/','/api/tutor','/api/billing/','/api/account/')) and path not in ('/api/billing/webhook','/api/billing/live/webhook'):
         from .rate_limit import allow
         group=path.split('/')[2]
         authorization=request.headers.get('authorization','')
@@ -481,6 +481,8 @@ class OrderInput(BaseModel): plan:str
 @app.post('/api/billing/order')
 def create_order(v:OrderInput,u:User=Depends(current_user),db:Session=Depends(db_session)):
     if v.plan not in PRICES:raise HTTPException(422,'Invalid plan')
+    from .live_billing import mode
+    if mode()=='live':raise HTTPException(403,'Test checkout disabled in live mode')
     from .recurring import RecurringAgreement,CLOSED
     db.query(User).filter_by(id=u.id).with_for_update().one()
     if db.query(RecurringAgreement).filter(RecurringAgreement.user_id==u.id,RecurringAgreement.status.not_in(CLOSED)).first():raise HTTPException(409,'Cancel existing test recurring agreement first')
@@ -535,6 +537,8 @@ def grant_payment(db,order,payment_id):
     db.commit();return {'status':'active','plan':order.plan,'mode':'test','expires_at':order.expires_at.isoformat()}
 @app.get('/api/billing/status')
 def billing_status(u:User=Depends(current_user),db:Session=Depends(db_session)):
+    from .live_billing import mode,status,active_order
+    if mode()=='live' or active_order(db,u.id):return status(db,u.id)
     s=db.query(Subscription).filter_by(user_id=u.id).first()
     active=bool(s and s.status=='active' and s.expires_at and s.expires_at>datetime.utcnow())
     return {'plan':s.plan if active else 'free','active':active,'expires_at':s.expires_at.isoformat() if active else None,'mode':'test','checkout_available':bool(os.getenv('RAZORPAY_KEY_ID','').startswith('rzp_test_') and os.getenv('RAZORPAY_KEY_SECRET'))}
@@ -542,8 +546,9 @@ def billing_status(u:User=Depends(current_user),db:Session=Depends(db_session)):
 def health(db:Session=Depends(db_session)):
     try:db.execute(text('SELECT 1'))
     except Exception:raise HTTPException(503,'Database unavailable')
-    return {'status':'ok','release':'0.11.1','payment_mode':'test_only'}
-from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence, content_quality
+    from .live_billing import mode,flag
+    return {'status':'ok','release':'0.12.0','payment_mode':'test_only' if mode()=='test' else 'live_mode_switch_on' if flag('ENABLE_LIVE_CHECKOUT') else 'live_checkout_paused'}
+from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence, content_quality, live_billing
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')
 def index():return FileResponse(ROOT/'static'/'index.html')

@@ -27,6 +27,8 @@ class RecurringCharge(Base):
 ensure_schema()
 CLOSED=('cancelled','completed','expired')
 def configured(plan):
+    from .live_billing import mode
+    if mode()=='live':return False
     return bool(os.getenv('RAZORPAY_KEY_ID','').startswith('rzp_test_') and os.getenv('RAZORPAY_KEY_SECRET') and os.getenv('RAZORPAY_WEBHOOK_SECRET') and re.fullmatch(r'plan_[A-Za-z0-9]+',os.getenv('RAZORPAY_'+plan.upper()+'_PLAN_ID','')))
 
 def request_provider(path,payload=None):
@@ -44,6 +46,8 @@ def recurring_status(u=Depends(current_user),db=Depends(db_session)):
 @app.post('/api/billing/recurring')
 def start_recurring(v:OrderInput,u=Depends(current_user),db=Depends(db_session)):
     if v.plan not in PRICES:raise HTTPException(422,'Invalid plan')
+    from .live_billing import mode
+    if mode()=='live':raise HTTPException(403,'Live automatic renewal is not available')
     if not configured(v.plan):raise HTTPException(503,'Recurring TEST plan not configured')
     db.query(User).filter_by(id=u.id).with_for_update().one()
     old=db.query(RecurringAgreement).filter(RecurringAgreement.user_id==u.id,RecurringAgreement.status.not_in(CLOSED)).first()

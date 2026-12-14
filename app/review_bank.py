@@ -203,6 +203,8 @@ def readiness(u=Depends(admin),db=Depends(db_session)):
     from .accounts import mail_ready
     from .rag import remote_allowed,enabled
     from .main import DB_URL
+    from .live_billing import gates
+    billing=gates(db)
     import os
     rows=db.query(ReviewBankEntry,Question.reviewed).join(Question,Question.id==ReviewBankEntry.question_id).all()
     items=load_catalog(db)['items'];catalog=Counter(x[1] for x in items.values())
@@ -211,7 +213,7 @@ def readiness(u=Depends(admin),db=Depends(db_session)):
             'staged':len(rows),'pending_owner_review':pending,'published_source_bound':published,
             'approved_questions_total':db.query(Question).filter_by(reviewed=True).count(),
             'database_postgresql':DB_URL.startswith('postgresql'), 'account_email_configured':mail_ready(),
-            'payment_mode':'test_only','test_checkout_configured':bool(os.getenv('RAZORPAY_KEY_ID','').startswith('rzp_test_') and os.getenv('RAZORPAY_KEY_SECRET')),
+            'payment_mode':billing['mode'],'live_billing_readiness':billing,'test_checkout_configured':bool(os.getenv('RAZORPAY_KEY_ID','').startswith('rzp_test_') and os.getenv('RAZORPAY_KEY_SECRET')),
             'tutor_local_hybrid':True,'external_ai_enabled':remote_allowed() and bool(os.getenv('GEMINI_API_KEY') or os.getenv('OPENAI_API_KEY')),
-            'remote_embeddings_enabled':enabled(),'commercial_launch_approved':False,
-            'notice':'No live payments; owner final content checks, credentials, legal policies and infrastructure sign-off remain required.'}
+            'remote_embeddings_enabled':enabled(),'commercial_launch_approved':billing['ready'],
+            'notice':'Live checkout opens only when every readiness check passes.'}

@@ -1,0 +1,78 @@
+# Razorpay live launch runbook — SpardhaAI 0.12.0
+
+Live integration uses a separate ledger and merchant credentials; existing test-only
+purchase and subscription records cannot become real paid entitlement. Live sales
+are prepaid **30-day access**, Premium ₹149 or Pro ₹299, one-time payment, no
+automatic renewal. Purchased access queues after an existing paid period. Live
+autopay is intentionally unavailable; test recurring functionality remains separate.
+No raw payment card credentials are collected. Refund initiation remains a
+merchant Dashboard action, with provider-confirmed refund reconciliation.
+
+## Owner setup (no secrets in chat or GitHub)
+1. Activate the merchant account in Razorpay Dashboard, complete KYC and verify
+   bank settlement details. Check the actual agreement, gateway fees (including
+   any KYC charge or offer terms), permitted business category and payment methods.
+2. Review public /pricing and /policies. Set the public merchant legal name,
+   address and dedicated support email. Approve the actual policy wording and
+   confirm applicable tax, invoice, privacy, consumer and refund obligations.
+3. Configure test keys in Render: RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET,
+   RAZORPAY_WEBHOOK_SECRET. Test checkout at ₹149/₹299 using provider test mode;
+   test capture, duplicate webhook, refresh, refund and access expiry. No real charge.
+   Record successful merchant test results before setting RAZORPAY_TEST_FLOW_VERIFIED.
+   Test recurring plans are optional. Do not use live keys in the test variables.
+4. Configure Resend API key (or supported mail configuration), SMTP_FROM and
+   APP_PUBLIC_URL. Verify email delivery to independent student accounts.
+5. Confirm production backup/restore under your free infrastructure arrangement.
+   Verify/publish at least 100 reviewed question records (the Pro advertised maximum).
+   Confirm availability and content rights. Gate checks content count, but doesn't
+   independently certify correctness or commercial rights.
+6. In Razorpay Dashboard switch to Live Mode to generate live API credentials.
+   Configure automatic payment capture; use the live webhook URL
+   https://spardhaai-api-pueo.onrender.com/api/billing/live/webhook with a unique
+   live webhook secret and events payment.captured and refund.processed.
+   Test-mode webhook stays /api/billing/webhook. Use different secrets.
+7. Set owner-controlled settings in **Render service → Environment**, not code,
+   logs, browser chat or client JS:
+
+   SPARDHAAI_PAYMENT_MODE=live
+   RAZORPAY_LIVE_KEY_ID=rzp_live_...
+   RAZORPAY_LIVE_KEY_SECRET=<provider secret>
+   RAZORPAY_LIVE_WEBHOOK_SECRET=<unique live webhook secret>
+   BILLING_MERCHANT_NAME=<public legal merchant name>
+   BILLING_MERCHANT_ADDRESS=<public business contact address>
+   BILLING_SUPPORT_EMAIL=<public support mailbox>
+   PAYMENT_POLICIES_APPROVED=true
+   COMMERCIAL_LAUNCH_APPROVED=true
+   RAZORPAY_TEST_FLOW_VERIFIED=true
+   BILLING_BACKUP_VERIFIED=true
+   ENABLE_LIVE_CHECKOUT=false
+
+   All flags start unset/false; only set to true after the corresponding task
+   is actually done. In Admin → Live payment launch readiness confirm checks.
+   Finally explicitly enable ENABLE_LIVE_CHECKOUT=true only when prepared
+   to accept real customer money. It is the emergency purchase kill switch.
+   Always leave mode live and reconciliation credentials configured after
+   any live sale; switching off new sales does not disable payment/refund
+   reconciliation or revoke purchased access.
+8. After explicit owner activation, observe the first real customer payment
+   in both Razorpay and application logs. Confirm amount, captured status,
+   access dates and settlement. Do not run a real charge automatically.
+
+## Recovery and refunds
+Students see each order's payment and access status and can refresh directly
+from Razorpay if the callback/webhook was missed. They should not pay again
+until checking existing orders. Owner sees live orders in the admin panel.
+Full refunds revoke only the corresponding grant, not other paid grants.
+Partial refunds are recorded while retaining the grant. Late stale captured
+events cannot undo an already confirmed refund. If a preceding grant is
+refunded, a separately purchased queued grant retains its originally recorded
+start/end; owner support must resolve any gap. Accounts closed before captured
+payment are flagged for support review, not silently granted access.
+
+## Limits
+No recurring live debits; actual merchant activation, settlement, email
+delivery, provider test checkout and refund remain owner/credential-dependent.
+A code regression with mocked Razorpay is not merchant acceptance testing.
+Free infrastructure can sleep and has quotas; monitor delivery and backups.
+Confirm commercial use and capacity before launch. No payment credentials,
+billing identity or personal documents belong in GitHub.

@@ -34,15 +34,18 @@ def response_page(rows,limit,serialize):
 @app.post('/api/account/export')
 def export_account(v:Reauth,offset:int=0,limit:int=500,u=Depends(current_user),db=Depends(db_session)):
     u=authenticate(db,u,v.password);offset=max(0,offset);limit=min(500,max(1,limit))
+    from .live_billing import LiveOrder,order_public,mode,active_order
     sub=db.query(Subscription).filter_by(user_id=u.id).first()
+    live=active_order(db,u.id)
     result={'profile':{'name':u.name,'email':u.email,'created_at':iso(u.created_at),'email_verified':bool(db.get(AccountVerification,u.id))},
             'subscription':{'plan':sub.plan,'status':sub.status,'expires_at':iso(sub.expires_at)} if sub else None,
-            'mode':'test','offset':offset,'limit':limit}
+            'live_subscription':order_public(live) if live else None,'mode':mode(),'offset':offset,'limit':limit}
     specs={
       'attempts':(db.query(Attempt).filter_by(user_id=u.id).order_by(Attempt.id),lambda x:{'question_id':x.question_id,'selected':x.selected,'correct':x.correct,'created_at':iso(x.created_at)}),
       'planner':(db.query(PlanTask).filter_by(user_id=u.id).order_by(PlanTask.id),lambda x:{'title':x.title,'minutes':x.minutes,'done':x.done,'created_at':iso(x.created_at)}),
       'mocks':(db.query(MockSession).filter_by(user_id=u.id).order_by(MockSession.id),lambda x:{'id':x.id,'exam':x.exam,'started':iso(x.started),'submitted':iso(x.submitted),'result':{k:v for k,v in json.loads(x.result or '{}').items() if k in ('score','correct','answered','total','expired','accuracy')}}),
       'mock_answers':(db.query(MockAnswer).join(MockSession,MockSession.id==MockAnswer.mock_id).filter(MockSession.user_id==u.id).order_by(MockAnswer.id),lambda x:{'mock_id':x.mock_id,'question_id':x.question_id,'selected':x.selected}),
+      'live_orders':(db.query(LiveOrder).filter_by(user_id=u.id).order_by(LiveOrder.created_at,LiveOrder.id),order_public),
       'test_orders':(db.query(PaymentOrder).filter_by(user_id=u.id).order_by(PaymentOrder.created_at,PaymentOrder.id),lambda x:{'plan':x.plan,'amount':x.amount,'paid':bool(x.payment_id),'created_at':iso(x.created_at),'expires_at':iso(x.expires_at)}),
       'test_agreements':(db.query(RecurringAgreement).filter_by(user_id=u.id).order_by(RecurringAgreement.id),lambda x:{'plan':x.plan,'status':x.status,'last_cycle_end':iso(x.last_cycle_end)}),
     }
@@ -69,5 +72,5 @@ def close_account(v:CloseRequest,u=Depends(current_user),db=Depends(db_session))
     sub=db.query(Subscription).filter_by(user_id=u.id).first()
     if sub:sub.plan='free';sub.status='closed';sub.expires_at=None
     u.email='closed-'+secrets.token_hex(24)+'@invalid.example';u.name='Closed account';u.salt=secrets.token_hex(16);u.pw_hash=encode_pw(secrets.token_urlsafe(48),u.salt)
-    db.add(ClosedAccount(user_id=u.id));db.add(Audit(actor_id=u.id,action='account_closed',details='personal learning data removed; pseudonymous test ledger retained'));db.commit()
-    return {'closed':True,'notice':'Learning data removed; pseudonymous test ledger retained. Backups expire under the owner infrastructure retention policy.'}
+    db.add(ClosedAccount(user_id=u.id));db.add(Audit(actor_id=u.id,action='account_closed',details='personal learning data removed; pseudonymous payment ledger retained'));db.commit()
+    return {'closed':True,'notice':'Learning data removed; pseudonymous payment ledger retained. Backups expire under the owner infrastructure retention policy.'}

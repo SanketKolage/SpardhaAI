@@ -87,4 +87,5 @@ async def webhook(request:Request,x_razorpay_signature:str=Header(default=''),x_
 
 @app.get('/api/billing/history')
 def history(u=Depends(current_user),db=Depends(db_session)):
-    return [{'order_id':o.id,'plan':o.plan,'amount':o.amount,'paid':bool(o.payment_id),'created_at':o.created_at.isoformat(),'expires_at':o.expires_at.isoformat() if o.expires_at else None,'mode':'test'} for o in db.query(PaymentOrder).filter_by(user_id=u.id).order_by(PaymentOrder.created_at.desc()).limit(50)]
+    from .live_billing import live_history
+    return live_history(db,u.id)+[{'order_id':o.id,'plan':o.plan,'amount':o.amount,'paid':bool(o.payment_id),'created_at':o.created_at.isoformat(),'expires_at':o.expires_at.isoformat() if o.expires_at else None,'mode':'test'} for o in db.query(PaymentOrder).filter_by(user_id=u.id).order_by(PaymentOrder.created_at.desc()).limit(50)]
