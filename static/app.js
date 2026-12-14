@@ -78,12 +78,30 @@ async function uploadCandidates(){
   }catch(e){alert(e.message+(completed?' '+L('Already processed (not published): ','आधी प्रक्रिया केलेले (प्रकाशित नाहीत): ')+completed:''));}
   finally{if(button)button.disabled=false;}
 }
+// Private OCR import notes may carry independently authored explanations.
+// Copy them into an editable draft only; this is not answer-key verification.
+function candidateExplanations(d){
+  const note=typeof d.note==='string'?d.note:'';
+  const match=note.match(/Original explanation draft \(review needed\): EN: ([\s\S]+?) MR: ([\s\S]+)$/);
+  if(!match)return {en:'',mr:''};
+  const en=match[1].trim(),mr=match[2].trim();
+  return en.length>=12&&mr.length>=12&&/[\u0900-\u097f]/.test(mr)?{en,mr}:{en:'',mr:''};
+}
+function candidateExam(d){
+  if(d.evidence?.exam)return d.evidence.exam;
+  const source=String(d.source||'');
+  if(/Group\s*B\s*(?:and|\/|&)\s*C/i.test(source))return 'Group B/C';
+  if(/Group\s*[- ]?B\b/i.test(source))return 'Group B';
+  if(/Group\s*[- ]?C\b/i.test(source))return 'Group C';
+  return source.includes('MPSC')?'All MPSC':'Talathi';
+}
 async function prepareCandidate(id){
   const d=await api('/admin/import/candidates/'+id);if(!d)return;
   candidateEdit=id;adminEdit=null;const f=document.getElementById('qform');f.reset();
-  f.elements.exam.value=d.evidence?.exam|| (d.source.includes('Group B and C')?'Group B/C':d.source.includes('MPSC')?'Group C':'Talathi');
+  f.elements.exam.value=candidateExam(d);
   f.elements.source.value=(d.source+' · Page '+d.page+(Number.isInteger(d.number)?' · Q'+d.number:'')).slice(0,300);
   const stems=candidateStems(d);f.elements.en.value=stems.en;f.elements.mr.value=stems.mr;
+  const explanation=candidateExplanations(d);f.elements.explanation_en.value=explanation.en;f.elements.explanation_mr.value=explanation.mr;
   (d.options||[]).forEach((x,i)=>f.elements['o'+i].value=x);
   if(Number.isInteger(d.suggested_answer_index))f.elements.correct.value=d.suggested_answer_index;
   f.scrollIntoView({behavior:'smooth'});
