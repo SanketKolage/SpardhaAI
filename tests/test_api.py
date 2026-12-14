@@ -342,7 +342,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.13.0'
+    assert health.status_code==200 and health.json()['release']=='0.13.1'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -936,3 +936,38 @@ def test_public_daily_challenge_uses_reviewed_content_and_grades_without_account
     assert client.post('/api/daily/grade',json={'token':data['token'],'answers':[1,1,1]}).status_code==409
     monkeypatch.setattr(daily_challenge,'india_day',lambda:'2026-12-15')
     assert client.post('/api/daily/grade',json={'token':data['token'],'answers':[1,1,1]}).status_code==409
+
+
+def test_study_coach_real_attempts_isolated_and_no_demo(client):
+    from app.question_generation import PREFIX
+    h=reg(client,'coach1@example.com');other=reg(client,'coach2@example.com')
+    assert client.get('/api/coach/overview').status_code==401
+    assert client.get('/api/coach/overview',headers=h).json()['available']==0
+    with SessionLocal() as db:
+        ids=[]
+        for i in range(6):
+            q=Question(subject='Polity' if i<3 else 'History',exam='Group B',
+                       en=f'Test question {i}',mr=f'चाचणी प्रश्न {i}',options=json.dumps(['A','B','C','D']),
+                       correct=2,explanation_en='Synthetic test explanation',explanation_mr='चाचणी स्पष्टीकरण',reviewed=True,source='Synthetic reviewed fixture')
+            db.add(q);db.flush();ids.append(q.id)
+        for source,reviewed in [('Archived illustrative sample',True),(PREFIX,True),('Private draft',False)]:
+            db.add(Question(subject='Polity',exam='Group B',en='Excluded',mr='वगळा',options=json.dumps(['A','B','C','D']),
+                            correct=2,explanation_en='Test',explanation_mr='चाचणी',reviewed=reviewed,source=source))
+        db.commit()
+    assert client.get('/api/coach/overview?exam=Group%20C',headers=h).json()['available']==0
+    assert client.post('/api/attempts',headers=h,json={'question_id':ids[0],'selected':0}).status_code==200
+    assert client.post('/api/attempts',headers=h,json={'question_id':ids[1],'selected':2}).status_code==200
+    assert client.post('/api/attempts',headers=other,json={'question_id':ids[2],'selected':0}).status_code==200
+    overview=client.get('/api/coach/overview',headers=h).json()
+    assert (overview['available'],overview['attempted'],overview['due'],overview['unseen'])==(6,2,1,4)
+    assert overview['focus'] is None
+    second=client.get('/api/coach/overview',headers=other).json()
+    assert (second['attempted'],second['due'])==(1,1)
+    revision=client.get('/api/coach/session?mode=revision',headers=h).json()
+    assert [q['id'] for q in revision['questions']]==[ids[0]]
+    session=client.get('/api/coach/session?count=10',headers=h).json()
+    assert session['mix']=={'revision':1,'new':4}
+    assert all('correct' not in q and 'explanation_en' not in q and q['id'] in ids for q in session['questions'])
+    assert ids[1] not in [q['id'] for q in session['questions']]
+    assert client.post('/api/attempts',headers=h,json={'question_id':ids[0],'selected':2}).status_code==200
+    assert client.get('/api/coach/overview',headers=h).json()['due']==0

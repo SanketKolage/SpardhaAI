@@ -6,3 +6,6 @@ button:disabled{opacity:.55;cursor:not-allowed}.task{flex-wrap:wrap;overflow-wra
 
 .bubble{white-space:pre-wrap;overflow-wrap:anywhere}
 .question-diagram{margin:16px 0;display:flex;justify-content:center;background:#fff;border:1px solid #dfe6ed;border-radius:12px;padding:12px;overflow:hidden}.question-diagram img{display:block;max-width:100%;height:auto;object-fit:contain}.review-correct{font-weight:700;color:#16754b}#reviewBankPanel pre,#reviewBankDetail p{overflow-wrap:anywhere}#reviewBankPanel .metric{padding:12px;border:1px solid var(--line,#e2e8f0);border-radius:10px}#reviewBankPanel .metric strong{font-size:24px}
+
+/* Allow the growing learner navigation to remain usable on shorter screens. */
+.sidebar{overflow-y:auto;scrollbar-width:thin}

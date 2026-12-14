@@ -133,7 +133,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 ensure_schema()
-app=FastAPI(title='SpardhaAI API',version='0.13.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.13.1',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -184,7 +184,7 @@ async def limit(request:Request,call_next):
         try:size=int(request.headers.get('content-length','0') or '0')
         except ValueError:return secure_headers(JSONResponse({'detail':'Invalid content length'},status_code=400),request)
         if size<0 or size>8_000_000:return secure_headers(JSONResponse({'detail':'Request too large'},status_code=413),request)
-    if path.startswith(('/api/auth/','/api/tutor','/api/billing/','/api/account/','/api/daily/')) and path not in ('/api/billing/webhook','/api/billing/live/webhook'):
+    if path.startswith(('/api/auth/','/api/tutor','/api/billing/','/api/account/','/api/daily/','/api/coach/')) and path not in ('/api/billing/webhook','/api/billing/live/webhook'):
         from .rate_limit import allow
         group=path.split('/')[2]
         authorization=request.headers.get('authorization','')
@@ -550,8 +550,8 @@ def health(db:Session=Depends(db_session)):
     try:db.execute(text('SELECT 1'))
     except Exception:raise HTTPException(503,'Database unavailable')
     from .live_billing import mode,flag
-    return {'status':'ok','release':'0.13.0','payment_mode':'test_only' if mode()=='test' else 'live_mode_switch_on' if flag('ENABLE_LIVE_CHECKOUT') else 'live_checkout_paused'}
-from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence, content_quality, live_billing, daily_challenge
+    return {'status':'ok','release':'0.13.1','payment_mode':'test_only' if mode()=='test' else 'live_mode_switch_on' if flag('ENABLE_LIVE_CHECKOUT') else 'live_checkout_paused'}
+from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence, content_quality, live_billing, daily_challenge, coach
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')
 def index():return FileResponse(ROOT/'static'/'index.html')
