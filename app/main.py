@@ -133,7 +133,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 ensure_schema()
-app=FastAPI(title='SpardhaAI API',version='0.10.2',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.11.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -460,7 +460,7 @@ def review_question(qid:int,u:User=Depends(admin),db:Session=Depends(db_session)
     from .review_bank import ReviewBankEntry
     if db.query(ReviewBankEntry).filter_by(question_id=qid).first():raise HTTPException(422,'Use the source-bound review bank to approve this question')
     from .candidate_review import evidence_for
-    if evidence_for(db,qid)[1]:raise HTTPException(422,'Use the OCR source approval workflow for this question')
+    if evidence_for(db,qid)[0]:raise HTTPException(422,'Use the OCR source approval workflow; attach missing source evidence first')
     if q.source=='Original illustrative sample; not official':raise HTTPException(422,'Demo questions cannot be published as official content; edit the verified source first')
     q.reviewed=True;db.add(Audit(actor_id=u.id,action='review_question',details=str(qid)));db.commit();return {'id':qid,'reviewed':True}
 @app.post('/api/admin/sources')
@@ -542,8 +542,8 @@ def billing_status(u:User=Depends(current_user),db:Session=Depends(db_session)):
 def health(db:Session=Depends(db_session)):
     try:db.execute(text('SELECT 1'))
     except Exception:raise HTTPException(503,'Database unavailable')
-    return {'status':'ok','release':'0.10.2','payment_mode':'test_only'}
-from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence
+    return {'status':'ok','release':'0.11.0','payment_mode':'test_only'}
+from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence, content_quality
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')
 def index():return FileResponse(ROOT/'static'/'index.html')

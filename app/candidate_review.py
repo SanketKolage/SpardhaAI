@@ -57,6 +57,8 @@ def approve(qid:int,v:ApproveCandidate,u=Depends(admin),db=Depends(db_session)):
         raise HTTPException(422,'Explicit original paper, bilingual text, final key and rights review required')
     if not official_url(v.official_key_url) or v.correct!=q.correct:raise HTTPException(422,'Independently checked official key URL, precise reference and matching answer required')
     if q.exam!=e['exam']:raise HTTPException(422,'The exam must match the source evidence')
+    if e['key_status']=='publisher_pair_byte_match_ocr_pending' and (v.official_key_url!=e.get('key_url') or v.correct+1!=e.get('key_option_one_based')):
+        raise HTTPException(422,'Approval must match the recorded official final-key URL and option')
     # Approval is an owner attestation. A URL format is not official key authentication.
     row=db.get(CandidateApproval,qid) or CandidateApproval(question_id=qid,candidate_id=c.id,year=e['year'])
     row.official_key_url=v.official_key_url;row.reference=v.key_reference;row.approved_by=u.id;row.approved_at=datetime.utcnow()

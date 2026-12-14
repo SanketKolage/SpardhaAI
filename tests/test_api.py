@@ -335,7 +335,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.10.2'
+    assert health.status_code==200 and health.json()['release']=='0.11.0'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -696,3 +696,54 @@ def test_live_current_affairs_timestamped_feed(client):
         db.get(FeedState,'pib').success=now-timedelta(days=2);db.commit()
     d=client.post('/api/tutor',headers=h,json={'question':'latest current affairs','live_lookup':True}).json()
     assert d['mode']=='cached_official_headlines' and 'freshness is not guaranteed' in d['answer']
+
+def test_existing_ocr_evidence_backfill_preparation_and_approval(client):
+    import hashlib,copy
+    h=reg(client,'student@example.com');adm=reg(client,'admin@example.com')
+    paper='a'*64;key='b'*64
+    ref=lambda n:hashlib.sha256((paper+':A:'+str(n)).encode()).hexdigest()
+    source='Synthetic paper used solely in isolated tests'
+    raw='Synthetic OCR evidence fixture'
+    candidates=[{'source':source,'page':3,'number':n,'reference_id':ref(n),'raw_bilingual_question':raw,'suggested_answer_index':1} for n in (1,2,3)]
+    assert client.post('/api/admin/import/candidates',headers=adm,json={'candidates':candidates}).json()['inserted']==3
+    rows=client.get('/api/admin/import/candidates',headers=adm).json()['candidates']
+    cid=next(x['id'] for x in rows if x['number']==3)
+    draft={'subject':'Aptitude','exam':'Group B','en':'Synthetic test question only?', 'mr':'केवळ चाचणीसाठी प्रश्न?', 'options':['One','Two','Three','Four'],'correct':1,'explanation_en':'Test explanation only.','explanation_mr':'केवळ चाचणी स्पष्टीकरण.','source':'Synthetic evidence fixture'}
+    qid=client.post(f'/api/admin/import/candidates/{cid}/convert',headers=adm,json=draft).json()['id']
+    assert client.patch(f'/api/admin/questions/{qid}/review',headers=adm).status_code==422
+    def ev(n):
+        return {'reference_id':ref(n),'source':source,'page':3,'number':n,'text_sha256':hashlib.sha256(raw.encode()).hexdigest(),'evidence':{'paper_sha256':paper,'record_key':'A:'+str(n),'exam':'Group B','year':'2026','key_status':'publisher_pair_byte_match_ocr_pending','flags':['test_only'],'booklet':'A','number':n,'paper_url':'https://mpsc.gov.in/test-paper','key_url':'https://mpsc.gov.in/test-key','key_sha256':key,'key_page':1,'key_option_one_based':2}}
+    path='/api/admin/content-quality'
+    assert client.get(path,headers=h).status_code==403
+    assert client.post(path+'/attach-evidence',headers=h,json={'records':[ev(1)]}).status_code==403
+    bad=ev(2);bad['text_sha256']='c'*64
+    assert client.post(path+'/attach-evidence',headers=adm,json={'records':[ev(1),bad]}).status_code==409
+    assert client.get(path,headers=adm).json()['evidence_status']=={'missing_structured_evidence':3}
+    batch={'records':[ev(1),ev(2),ev(3)]}
+    res=client.post(path+'/attach-evidence',headers=adm,json=batch)
+    assert res.status_code==200,res.text
+    assert res.json()=={'attached':3,'unchanged':0,'published':0}
+    assert client.post(path+'/attach-evidence',headers=adm,json=batch).json()['unchanged']==3
+    conflicting=ev(1);conflicting['evidence']['key_url']='https://mpsc.gov.in/other-key'
+    assert client.post(path+'/attach-evidence',headers=adm,json={'records':[conflicting]}).status_code==409
+    assert client.post('/api/admin/import/candidates',headers=adm,json={'candidates':candidates}).json()['inserted']==0
+    row=ev(1);row.pop('evidence');row.update(question=draft,checked_visual_source=True,checked_key_row=True)
+    invalid=copy.deepcopy(row);invalid['checked_visual_source']=False
+    assert client.post(path+'/prepare',headers=adm,json={'records':[invalid]}).status_code==422
+    invalid=copy.deepcopy(row);invalid['question']['correct']=0
+    assert client.post(path+'/prepare',headers=adm,json={'records':[invalid]}).status_code==422
+    prepared=client.post(path+'/prepare',headers=adm,json={'records':[row]})
+    assert prepared.status_code==200,prepared.text
+    assert prepared.json()['prepared']==1 and prepared.json()['published']==0
+    qid=prepared.json()['question_ids'][0]
+    assert client.post(path+'/prepare',headers=adm,json={'records':[row]}).json()['already']==1
+    assert client.get('/api/questions?year=2026&subject=Mathematics',headers=h).json()['questions']==[]
+    assert client.patch(f'/api/admin/questions/{qid}/review',headers=adm).status_code==422
+    approve={'checked_paper':True,'checked_bilingual_text':True,'checked_final_key':True,'checked_rights':True,'official_key_url':'https://mpsc.gov.in/other-key','key_reference':'Set A Q1, final key page 1, option 2','correct':1}
+    assert client.post(f'/api/admin/questions/{qid}/approve-candidate',headers=adm,json=approve).status_code==422
+    approve['official_key_url']='https://mpsc.gov.in/test-key'
+    assert client.post(f'/api/admin/questions/{qid}/approve-candidate',headers=adm,json=approve).status_code==200
+    assert client.get('/api/questions?year=2026&subject=Mathematics',headers=h).json()['questions'][0]['id']==qid
+    for year in ('2017','2020','2026'):
+        assert client.get('/api/questions?year='+year,headers=h).status_code==200
+    assert client.get('/api/questions?year=1900',headers=h).status_code==422

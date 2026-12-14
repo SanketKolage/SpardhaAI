@@ -10,7 +10,8 @@ def get_question(qid:int,u=Depends(admin),db=Depends(db_session)):
     q=db.get(Question,qid)
     if not q:raise HTTPException(404,'Question missing')
     from .candidate_review import evidence_for
-    return dict(public_question(q),correct=q.correct,explanation_en=q.explanation_en,explanation_mr=q.explanation_mr,candidate_evidence=evidence_for(db,qid)[1])
+    candidate,evidence=evidence_for(db,qid)
+    return dict(public_question(q),correct=q.correct,explanation_en=q.explanation_en,explanation_mr=q.explanation_mr,candidate_evidence=evidence,candidate_id=candidate.id if candidate else None)
 
 @app.get('/api/admin/sources/{sid}')
 def get_source(sid:int,u=Depends(admin),db=Depends(db_session)):

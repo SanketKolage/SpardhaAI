@@ -49,13 +49,17 @@ def eligible(db,exam='All MPSC',subject='',demo=False,year='',origin='reviewed')
     if origin not in ('reviewed','generated') or (origin=='generated' and (demo or year)):raise HTTPException(422,'Generated practice cannot be combined with demo or official PYQ year')
     if not demo:q=q.filter(Question.source.startswith(PREFIX) if origin=='generated' else ~Question.source.startswith(PREFIX))
     if exam!='All MPSC' and not demo:q=q.filter(Question.exam.in_([exam,'All MPSC']+(['Group B/C'] if exam in ('Group B','Group C') else [])))
-    if subject:q=q.filter_by(subject=subject)
+    if subject:
+        aliases={'Mathematics':['Mathematics','Aptitude','Quantitative Aptitude'],'Economy':['Economy','Economics'],'Reasoning':['Reasoning','Logical Reasoning'],'Polity':['Polity','Indian Polity']}
+        q=q.filter(Question.subject.in_(aliases.get(subject,[subject])))
     if year:
-        from .pyq_packet import YEARS
+        from .pyq import PAIRS,PYQPublication
         from .review_bank import ReviewBankEntry
         from .candidate_review import CandidateApproval
-        if year not in YEARS|{str(y) for y in range(2011,2017)} or demo:raise HTTPException(422,'Invalid PYQ year filter')
-        q=q.filter(Question.id.in_(db.query(ReviewBankEntry.question_id).filter_by(year=year)) | Question.id.in_(db.query(CandidateApproval.question_id).filter_by(year=year)))
+        if len(year)!=4 or not year.isascii() or not year.isdigit() or not 2011<=int(year)<=datetime.utcnow().year or demo:raise HTTPException(422,'Invalid PYQ year filter')
+        filters=[Question.id.in_(db.query(ReviewBankEntry.question_id).filter_by(year=year)), Question.id.in_(db.query(CandidateApproval.question_id).filter_by(year=year))]
+        if year in PAIRS:filters.append(Question.id.in_(db.query(PYQPublication.question_id).filter_by(paper=PAIRS[year][0])))
+        q=q.filter(or_(*filters))
     return q
 
 @app.post('/api/mocks')
@@ -262,6 +266,11 @@ def import_candidates(v:CandidateBatch,u=Depends(admin),db=Depends(db_session)):
     for candidate in v.candidates:
         raw=candidate.model_dump()
         if raw.get('evidence') is None:raw.pop('evidence',None)
+        else:
+            # Preserve the original Talathi evidence fingerprint by omitting
+            # newly introduced optional fields when absent.
+            for name in ('booklet','number','paper_url','key_url','key_sha256','key_page','key_option_one_based'):
+                if raw['evidence'].get(name) is None:raw['evidence'].pop(name,None)
         if not (candidate.question or candidate.raw_bilingual_question):raise HTTPException(422,'Missing draft text')
         key=hashlib.sha256(json.dumps(raw,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
         evidence=raw.get('evidence')
@@ -291,6 +300,7 @@ def convert_candidate(cid:int,v:QuestionInput,u=Depends(admin),db=Depends(db_ses
     if not c:raise HTTPException(404,'Pending candidate not found')
     evidence=json.loads(c.payload).get('evidence')
     if evidence and (evidence['key_status']=='official_full_marks_no_score' or v.exam!=evidence['exam']):raise HTTPException(422,'Disputed full-marks item or incorrect exam category')
+    if evidence and evidence['key_status']=='publisher_pair_byte_match_ocr_pending' and v.correct+1!=evidence['key_option_one_based']:raise HTTPException(422,'Answer does not match recorded final-key option')
     q=Question(**v.model_dump(exclude={'options'}),options=json.dumps(v.options,ensure_ascii=False),reviewed=False)
     db.add(q);db.flush();c.status='converted';c.question_id=q.id
     db.add(Audit(actor_id=u.id,action='convert_candidate',details=f'{cid}:{q.id}'));db.commit()
