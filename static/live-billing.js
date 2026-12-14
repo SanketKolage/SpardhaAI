@@ -23,6 +23,7 @@ async function liveCheckout(plan,policy){
   if(!window.Razorpay)await new Promise((resolve,reject)=>{let x=document.createElement('script');x.src='https://checkout.razorpay.com/v1/checkout.js';x.onload=resolve;x.onerror=reject;document.head.appendChild(x)});
   const checkout=new Razorpay({key:o.key_id,order_id:o.order_id,amount:o.amount,currency:'INR',name:'SpardhaAI',description:plan+' · 30 days · no automatic renewal',handler:async function(r){
     try{const result=await api('/billing/live/verify','POST',{order_id:o.order_id,payment_id:r.razorpay_payment_id,signature:r.razorpay_signature});
+      S.me=await api('/me');
       alert(result.paid?L('Payment recorded. See access dates in history.','देयक नोंदले. प्रवेशाच्या तारखा इतिहासात पहा.'):L('Payment requires support review. Check history.','देयक तपासणी आवश्यक. इतिहास पहा.'));
     }catch(e){alert(L('Payment not yet confirmed. Do not pay again; refresh payment status in history. ','देयक अद्याप पडताळलेले नाही. पुन्हा पैसे भरू नका; इतिहासातील स्थिती तपासा. ')+e.message)}
     finally{liveBusy=false;render();}
@@ -32,7 +33,7 @@ async function liveCheckout(plan,policy){
  }catch(e){liveBusy=false;alert(e.message);render();}
 }
 async function refreshLivePayment(id){
- try{const r=await api('/billing/live/reconcile','POST',{order_id:id});alert(L('Recorded payment status: ','नोंदवलेली देयक स्थिती: ')+r.state);render()}catch(e){alert(e.message)}
+ try{const r=await api('/billing/live/reconcile','POST',{order_id:id});S.me=await api('/me');alert(L('Recorded payment status: ','नोंदवलेली देयक स्थिती: ')+r.state);render()}catch(e){alert(e.message)}
 }
 function billingLaunchPanel(){
  return `<section class="card" id="billingLaunchPanel"><h2>${L('Live payment launch readiness','प्रत्यक्ष देयक प्रारंभ तयारी')}</h2><p class="muted">${L('Checkout is separate from test billing. Merchant credentials and approval flags are set privately on the server.','प्रत्यक्ष देयक चाचणीपासून स्वतंत्र आहे. व्यापारी की व मंजुरी सर्व्हरवर खाजगीरित्या सेट करा.')}</p><button class="btn small" onclick="loadBillingLaunch()">${L('Check live payment readiness','प्रत्यक्ष देयक तयारी तपासा')}</button><div id="billingLaunchStats" aria-live="polite"></div><p><a href="/policies" target="_blank" rel="noopener">${L('Review public policies','सार्वजनिक धोरणे पहा')}</a></p></section>`;

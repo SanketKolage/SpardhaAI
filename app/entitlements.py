@@ -13,10 +13,10 @@ IST=timezone(timedelta(hours=5,minutes=30))
 def day_start_utc():
     return datetime.now(IST).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)
 def active_plan(db,user_id):
-    from .live_billing import mode,active_order
+    from .live_billing import mode,active_order,has_live_history
     live=active_order(db,user_id)
     if live:return live.plan
-    if mode()=='live':return 'free'
+    if mode()=='live' or has_live_history(db,user_id):return 'free'
     s=db.query(Subscription).filter_by(user_id=user_id).first()
     if s and s.plan in LIMITS and s.status=='active' and s.expires_at and s.expires_at>datetime.utcnow():return s.plan
     return 'free'

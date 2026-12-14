@@ -44,7 +44,7 @@ class SchemaBootstrap:
         self.require_existing = require_existing
         self.known = None
 
-    def ensure(self, metadata):
+    def ensure(self, metadata, *, additive_group=()):
         required = set(metadata.tables)
         if self.known is not None and required <= self.known:
             return
@@ -61,7 +61,12 @@ class SchemaBootstrap:
                 known = set(inspect(conn).get_table_names()) if self.known is None else set(self.known)
                 missing = required - known
                 if missing and self.require_existing:
-                    raise MissingMigrationSchema()
+                    # Only explicitly registered new table groups may be installed,
+                    # after the original schema has been checked. A partially
+                    # missing group is a damaged schema, not a fresh migration.
+                    group = set(additive_group)
+                    if self.known is None or not group or missing != group or group & known:
+                        raise MissingMigrationSchema()
                 if missing:
                     stage = 'creating missing tables'
                     metadata.create_all(bind=conn, tables=[metadata.tables[n] for n in missing])

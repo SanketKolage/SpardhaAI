@@ -1,4 +1,4 @@
-# Razorpay live launch runbook — SpardhaAI 0.12.0
+# Razorpay live launch runbook — SpardhaAI 0.12.1
 
 Live integration uses a separate ledger and merchant credentials; existing test-only
 purchase and subscription records cannot become real paid entitlement. Live sales
@@ -57,6 +57,11 @@ merchant Dashboard action, with provider-confirmed refund reconciliation.
 8. After explicit owner activation, observe the first real customer payment
    in both Razorpay and application logs. Confirm amount, captured status,
    access dates and settlement. Do not run a real charge automatically.
+
+## Database deployment
+The existing-schema guard remains enabled. Only the two new billing tables may be
+created together after successful verification of the existing schema. A partial
+ledger or any missing prior table fails startup rather than silently recreating it.
 
 ## Recovery and refunds
 Students see each order's payment and access status and can refresh directly

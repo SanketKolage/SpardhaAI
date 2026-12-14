@@ -884,3 +884,12 @@ def test_live_capture_reconcile_refund_and_mode_separation(client,monkeypatch):
     assert client.get('/api/billing/status',headers=h).json()['plan']=='free'
     assert client.get('/api/admin/billing/live-orders',headers=h).status_code==403
     assert len(client.get('/api/admin/billing/live-orders',headers=adm).json())==2
+    # Even accidental return to test mode must not grant legacy test access.
+    with SessionLocal() as db:
+        sub=db.query(Subscription).filter_by(user_id=uid).one()
+        sub.plan='pro';sub.status='active';sub.expires_at=datetime.utcnow()+timedelta(days=30);db.commit()
+    monkeypatch.setenv('SPARDHAAI_PAYMENT_MODE','test')
+    assert client.get('/api/me',headers=h).json()['plan']=='free'
+    assert client.get('/api/billing/status',headers=h).json()['mode']=='live'
+    assert client.post('/api/billing/order',headers=h,json={'plan':'premium'}).status_code==403
+    assert client.post('/api/billing/recurring',headers=h,json={'plan':'premium'}).status_code==403

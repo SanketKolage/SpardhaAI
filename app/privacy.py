@@ -1,4 +1,4 @@
-"""Authenticated data access and pseudonymous account closure. Test billing only."""
+"""Authenticated data access and pseudonymous account closure."""
 import json,hmac,secrets
 from datetime import datetime
 from fastapi import Depends,HTTPException
@@ -59,7 +59,7 @@ def close_account(v:CloseRequest,u=Depends(current_user),db=Depends(db_session))
     u=authenticate(db,u,v.password)
     if u.is_admin:raise HTTPException(409,'Owner/admin accounts require an independently authorized administrator transfer')
     if db.query(RecurringAgreement).filter(RecurringAgreement.user_id==u.id,RecurringAgreement.status.notin_(CLOSED)).first():raise HTTPException(409,'Cancel the test renewal agreement before closing your account')
-    # The current system never handles live payments. Keep only pseudonymous test-ledger and system audit records.
+    # Retain pseudonymous payment ledgers and system audit records.
     ids=db.query(MockSession.id).filter_by(user_id=u.id)
     db.query(MockAnswer).filter(MockAnswer.mock_id.in_(ids)).delete(synchronize_session=False)
     db.query(MockSession).filter_by(user_id=u.id).delete(synchronize_session=False)

@@ -46,8 +46,8 @@ def recurring_status(u=Depends(current_user),db=Depends(db_session)):
 @app.post('/api/billing/recurring')
 def start_recurring(v:OrderInput,u=Depends(current_user),db=Depends(db_session)):
     if v.plan not in PRICES:raise HTTPException(422,'Invalid plan')
-    from .live_billing import mode
-    if mode()=='live':raise HTTPException(403,'Live automatic renewal is not available')
+    from .live_billing import mode,has_live_history
+    if mode()=='live' or has_live_history(db,u.id):raise HTTPException(403,'Live automatic renewal is not available')
     if not configured(v.plan):raise HTTPException(503,'Recurring TEST plan not configured')
     db.query(User).filter_by(id=u.id).with_for_update().one()
     old=db.query(RecurringAgreement).filter(RecurringAgreement.user_id==u.id,RecurringAgreement.status.not_in(CLOSED)).first()

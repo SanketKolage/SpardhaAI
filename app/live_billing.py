@@ -43,7 +43,7 @@ class LiveEvent(Base):
     event_type=Column(String(80),nullable=False)
     processed_at=Column(DateTime,nullable=False,default=datetime.utcnow)
 
-ensure_schema()
+ensure_schema(additive_group=(LiveOrder.__tablename__,LiveEvent.__tablename__))
 
 def flag(name):return os.getenv(name,'').strip().lower()=='true'
 def mode():return 'live' if os.getenv('SPARDHAAI_PAYMENT_MODE','test').strip().lower()=='live' else 'test'
@@ -88,6 +88,8 @@ def order_public(o):
     return {'order_id':o.id,'payment_id':o.payment_id,'plan':o.plan,'amount':o.amount,'currency':'INR',
             'paid':o.state in PAID,'state':o.state,'amount_refunded':o.amount_refunded,
             'created_at':iso(o.created_at),'access_from':iso(o.access_from),'expires_at':iso(o.expires_at),'mode':'live'}
+def has_live_history(db,uid):
+    return db.query(LiveOrder.id).filter(LiveOrder.user_id==uid).first() is not None
 def live_history(db,uid):
     return [order_public(o) for o in db.query(LiveOrder).filter_by(user_id=uid).order_by(LiveOrder.created_at.desc()).limit(50)]
 def status(db,uid):
