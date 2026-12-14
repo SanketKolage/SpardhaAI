@@ -157,15 +157,17 @@ def stage_bank(v:StageBank,u=Depends(admin),db=Depends(db_session)):
     return {'inserted':len(prepared),'already_staged':len(keys)-len(prepared),'published':0}
 
 @app.get('/api/admin/review-bank')
-def list_bank(status:str='pending',year:str='',offset:int=0,limit:int=20,u=Depends(admin),db=Depends(db_session)):
+def list_bank(status:str='pending',year:str='',offset:int=0,limit:int=20,priority:bool=False,u=Depends(admin),db=Depends(db_session)):
     if status not in ('pending','published','withdrawn','all') or year and year not in YEARS:raise HTTPException(422,'Invalid review filter')
     q=db.query(ReviewBankEntry,Question).join(Question,Question.id==ReviewBankEntry.question_id)
     if status=='pending':q=q.filter(Question.reviewed.is_(False),ReviewBankEntry.approved_at.is_(None))
     elif status=='published':q=q.filter(Question.reviewed.is_(True))
     elif status=='withdrawn':q=q.filter(Question.reviewed.is_(False),ReviewBankEntry.approved_at.is_not(None))
     if year:q=q.filter(ReviewBankEntry.year==year)
+    if priority:q=q.filter(ReviewBankEntry.evidence_status==DIRECT,~Question.media.has())
     total=q.count()
-    return {'catalog_version':CATALOG_VERSION,'total':total,'rows':[view(e,q) for e,q in q.order_by(ReviewBankEntry.year,ReviewBankEntry.number).offset(max(0,offset)).limit(min(50,max(1,limit)))],
+    ordering=(ReviewBankEntry.year.desc(),ReviewBankEntry.number) if priority else (ReviewBankEntry.year,ReviewBankEntry.number)
+    return {'catalog_version':CATALOG_VERSION,'total':total,'rows':[view(e,q) for e,q in q.order_by(*ordering).offset(max(0,offset)).limit(min(50,max(1,limit)))],
             'catalog_records':len(load_catalog(db)['items'])}
 
 @app.get('/api/admin/review-bank/{key}')
@@ -210,8 +212,9 @@ def readiness(u=Depends(admin),db=Depends(db_session)):
     rows=db.query(ReviewBankEntry,Question.reviewed).join(Question,Question.id==ReviewBankEntry.question_id).all()
     items=load_catalog(db)['items'];catalog=Counter(x[1] for x in items.values())
     pending=sum(not published for _,published in rows);published=sum(bool(published) for _,published in rows)
+    priority=db.query(ReviewBankEntry).join(Question).filter(Question.reviewed.is_(False),ReviewBankEntry.approved_at.is_(None),ReviewBankEntry.evidence_status==DIRECT,~Question.media.has()).count()
     return {'catalog_installed':bool(items),'catalog_total':len(items),'catalog_direct_viewer':catalog[DIRECT],'catalog_mirror_only':catalog[MIRROR],
-            'staged':len(rows),'pending_owner_review':pending,'published_source_bound':published,
+            'staged':len(rows),'pending_owner_review':pending,'priority_direct_text_pending':priority,'published_source_bound':published,
             'approved_questions_total':db.query(Question).filter_by(reviewed=True).count(),
             'database_postgresql':DB_URL.startswith('postgresql'), 'account_email_configured':mail_ready(),
             'payment_mode':billing['mode'],'live_billing_readiness':billing,'test_checkout_configured':test_checkout_configured(),

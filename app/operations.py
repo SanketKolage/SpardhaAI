@@ -5,7 +5,7 @@ from sqlalchemy import inspect, text
 from fastapi import Depends,HTTPException
 from .main import app,Base,engine,admin,db_session,User,Audit,Question,Subscription
 from .official_feeds import FeedState,OfficialItem
-from .accounts import mail_ready
+from .accounts import mail_ready,mail_provider
 from .rate_limit import RequestWindow
 
 def schema_status():
@@ -29,5 +29,5 @@ def operations(u=Depends(admin),db=Depends(db_session)):
         feeds.append({'name':name,'items':db.query(OfficialItem).filter_by(feed=name).count(),'last_success':s.success.isoformat()+'Z' if s and s.success else None,'stale':not s or not s.success or s.success<now-timedelta(hours=12),'error':bool(s and s.error)})
     return {'schema':schema_status(),'database':engine.dialect.name,'students':db.query(User).filter_by(is_admin=False).count(),'administrators':db.query(User).filter_by(is_admin=True).count(),
             'reviewed_questions':db.query(Question).filter_by(reviewed=True).count(),'active_test_entitlements':db.query(Subscription).filter(Subscription.status=='active',Subscription.expires_at>now).count(),
-            'email_configured':mail_ready(),'verified_email_required':os.getenv('REQUIRE_VERIFIED_EMAIL','').lower()=='true','rate_limit_shared':True,'payment_mode':billing['mode'],'live_billing_ready':billing['ready'],'feeds':feeds,
+            'email_configured':mail_ready(),'email_provider':mail_provider() if mail_ready() else None,'verified_email_required':os.getenv('REQUIRE_VERIFIED_EMAIL','').lower()=='true','rate_limit_shared':True,'payment_mode':billing['mode'],'live_billing_ready':billing['ready'],'feeds':feeds,
             'backup_status':'Owner-controlled infrastructure backup/restore confirmation required'}

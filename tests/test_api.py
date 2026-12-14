@@ -342,7 +342,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.14.0'
+    assert health.status_code==200 and health.json()['release']=='0.14.1'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -492,6 +492,9 @@ def test_source_bound_review_bank_e2e(client,monkeypatch):
     staged=client.post('/api/admin/review-bank/stage',json=payload,headers=adm)
     assert staged.status_code==200,staged.text
     assert staged.json()=={'inserted':3,'already_staged':0,'published':0}
+    priority=client.get('/api/admin/review-bank?priority=true',headers=adm).json()
+    assert priority['total']==1 and priority['rows'][0]['item_key']==item_key(text)
+    assert client.get('/api/admin/launch-readiness',headers=adm).json()['priority_direct_text_pending']==1
     assert client.post('/api/admin/review-bank/stage',json=payload,headers=adm).json()['already_staged']==3
     assert client.get('/api/questions?year=2025',headers=student).json()['questions']==[]
     assert client.get('/api/admin/launch-readiness',headers=student).status_code==403
@@ -1020,3 +1023,75 @@ def test_free_ai_opt_in_failover_cache_and_quota(client,monkeypatch):
         assert free_ai.answer_or_local(999,'Godavari river my email me@example.com','en',hits,fallback,True)==fallback
     assert calls==['gemini','openrouter']
     free_ai.CACHE.clear();free_ai.COOLDOWN.clear()
+
+
+def test_pro_test_order_reconcile_refund_and_stale_replay(client,monkeypatch):
+    import io,hmac,hashlib
+    from app import main,billing_ops
+    monkeypatch.setenv('RAZORPAY_KEY_ID','rzp_test_fake')
+    monkeypatch.setenv('RAZORPAY_KEY_SECRET','test-secret')
+    monkeypatch.setenv('RAZORPAY_WEBHOOK_SECRET','webhook-secret')
+    monkeypatch.setenv('SPARDHAAI_PAYMENT_MODE','test')
+    h=reg(client,'pro-test@example.com');other=reg(client,'other@example.com')
+    calls=[]
+    def provider(req,timeout):
+        payload=json.loads(req.data);calls.append(payload['amount'])
+        return io.BytesIO(json.dumps({'id':'order_ProTest','amount':payload['amount'],'currency':'INR'}).encode())
+    monkeypatch.setattr(main,'urlopen',provider)
+    r=client.post('/api/billing/order',headers=h,json={'plan':'pro'})
+    assert r.status_code==200 and r.json()['amount']==29900 and r.json()['mode']=='test'
+    assert calls==[29900]
+    path='/api/billing/test/reconcile';body={'order_id':'order_ProTest'}
+    assert client.post(path,headers=other,json=body).status_code==404
+    assert client.post(path,json=body).status_code==401
+    payment={'id':'pay_ProTest','order_id':'order_ProTest','status':'captured','amount':29900,'currency':'INR','amount_refunded':0}
+    monkeypatch.setattr(billing_ops,'fetch_order_payments',lambda oid:[])
+    assert client.post(path,headers=h,json=body).json()['state']=='pending'
+    monkeypatch.setattr(billing_ops,'fetch_order_payments',lambda oid:[payment])
+    monkeypatch.setattr(billing_ops,'fetch_payment',lambda pid:dict(payment))
+    assert client.post(path,headers=h,json=body).json()['state']=='captured'
+    assert client.get('/api/billing/status',headers=h).json()['plan']=='pro'
+    assert client.get('/api/billing/history',headers=h).json()[0]['state']=='captured'
+    payment['amount_refunded']=500
+    assert client.post(path,headers=h,json=body).json()['state']=='partially_refunded'
+    assert client.get('/api/billing/status',headers=h).json()['active']
+    payment.update(amount_refunded=29900,status='refunded')
+    assert client.post(path,headers=h,json=body).json()['state']=='refunded'
+    assert not client.get('/api/billing/status',headers=h).json()['active']
+    assert client.get('/api/billing/history',headers=h).json()[0]['state']=='refunded'
+    payment.update(amount_refunded=0,status='captured')
+    assert client.post(path,headers=h,json=body).json()['state']=='refunded'
+    assert not client.get('/api/billing/status',headers=h).json()['active']
+    assert client.get('/api/billing/history',headers=h).json()[0]['paid'] is False
+    assert calls==[29900]
+    assert client.get('/api/billing/history',headers=other).json()==[]
+
+
+def test_email_provider_brevo_http_payload_and_fail_closed(client,monkeypatch):
+    from app import accounts,rate_limit
+    import io
+    monkeypatch.setenv('MAIL_PROVIDER','brevo')
+    monkeypatch.setenv('BREVO_API_KEY','synthetic-only')
+    monkeypatch.setenv('SMTP_FROM','SpardhaAI <sender@example.com>')
+    monkeypatch.setenv('APP_PUBLIC_URL','https://study.example.com')
+    calls=[]
+    def send(req,timeout):
+        calls.append((req.full_url,json.loads(req.data)))
+        assert req.get_header('Api-key')=='synthetic-only'
+        return io.BytesIO(b'{"messageId":"synthetic-message"}')
+    monkeypatch.setattr(accounts,'urlopen',send)
+    monkeypatch.setattr(rate_limit,'allow',lambda *a:True)
+    assert accounts.mail_ready() and accounts.mail_provider()=='brevo'
+    accounts.send_mail('student@example.com','verify','synthetic-code-not-real')
+    assert calls[0][0]=='https://api.brevo.com/v3/smtp/email'
+    assert calls[0][1]['sender']=={'name':'SpardhaAI','email':'sender@example.com'}
+    assert calls[0][1]['to']==[{'email':'student@example.com'}]
+    assert 'https://study.example.com/#verify-email=synthetic-code-not-real' in calls[0][1]['textContent']
+    monkeypatch.setattr(rate_limit,'allow',lambda *a:False)
+    assert not accounts.reserve_mail_quota()
+    assert len(calls)==1
+    monkeypatch.delenv('BREVO_API_KEY')
+    monkeypatch.setenv('RESEND_API_KEY','not-fallback')
+    assert not accounts.mail_ready()
+    monkeypatch.setenv('APP_PUBLIC_URL','https://[invalid')
+    assert not accounts.mail_ready()

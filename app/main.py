@@ -133,7 +133,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 ensure_schema()
-app=FastAPI(title='SpardhaAI API',version='0.14.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.14.1',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -521,8 +521,12 @@ def verify_payment(v:VerifyPayment,u:User=Depends(current_user),db:Session=Depen
     try:
         with urlopen(req,timeout=12) as response:data=json.load(response)
     except (URLError,HTTPError,TimeoutError):raise HTTPException(502,'Unable to verify captured payment')
-    if data.get('status')!='captured' or data.get('order_id')!=v.order_id or data.get('amount')!=order.amount or data.get('currency')!='INR' or data.get('id')!=v.payment_id:
+    if data.get('status') not in ('captured','refunded') or data.get('order_id')!=v.order_id or data.get('amount')!=order.amount or data.get('currency')!='INR' or data.get('id')!=v.payment_id:
         raise HTTPException(400,'Payment not captured or inconsistent')
+    from .billing_ops import apply_test_payment
+    state=apply_test_payment(db,order,data)
+    db.commit()
+    if state=='refunded':return {'status':'inactive','plan':'free','mode':'test','expires_at':None}
     return grant_payment(db,order,v.payment_id)
 def grant_payment(db,order,payment_id):
     from .privacy import ClosedAccount
@@ -553,7 +557,7 @@ def health(db:Session=Depends(db_session)):
     try:db.execute(text('SELECT 1'))
     except Exception:raise HTTPException(503,'Database unavailable')
     from .live_billing import mode,flag
-    return {'status':'ok','release':'0.14.0','payment_mode':'test_only' if mode()=='test' else 'live_mode_switch_on' if flag('ENABLE_LIVE_CHECKOUT') else 'live_checkout_paused'}
+    return {'status':'ok','release':'0.14.1','payment_mode':'test_only' if mode()=='test' else 'live_mode_switch_on' if flag('ENABLE_LIVE_CHECKOUT') else 'live_checkout_paused'}
 from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence, content_quality, live_billing, daily_challenge, coach
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')

@@ -1,7 +1,8 @@
 """Account recovery, verification and revocable session lifecycle. Secrets never returned."""
-import os, smtplib, ssl, hashlib, hmac, secrets, json
+import os, smtplib, ssl, hashlib, hmac, secrets, json, re
 from urllib.request import Request,urlopen
 from email.message import EmailMessage
+from email.utils import parseaddr
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from fastapi import Depends, HTTPException, Header
@@ -26,17 +27,51 @@ class Challenge(Base):
 
 ensure_schema()
 
+def mail_provider():
+    # Prefer an explicitly configured provider; never silently fail over with
+    # account verification links to a different provider.
+    choice=os.getenv('MAIL_PROVIDER','').strip().lower()
+    if not choice:
+        choice='resend' if os.getenv('RESEND_API_KEY') else 'brevo' if os.getenv('BREVO_API_KEY') else 'smtp'
+    if choice=='resend' and os.getenv('RESEND_API_KEY'):return choice
+    if choice=='brevo' and os.getenv('BREVO_API_KEY'):return choice
+    if choice=='smtp' and os.getenv('SMTP_HOST') and os.getenv('RENDER')!='true':return choice
+    return None
+
 def mail_ready():
-    url=urlsplit(os.getenv('APP_PUBLIC_URL',''))
-    return bool((os.getenv('RESEND_API_KEY') or (os.getenv('SMTP_HOST') and os.getenv('RENDER')!='true')) and os.getenv('SMTP_FROM') and url.scheme=='https' and url.netloc and not url.username and not url.password)
+    try:
+        url=urlsplit(os.getenv('APP_PUBLIC_URL',''))
+        sender=os.getenv('SMTP_FROM','')
+        _,address=parseaddr(sender)
+        return bool(mail_provider() and re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',address) and not any(c in sender for c in '\r\n') and
+                    url.scheme=='https' and url.netloc and not url.username and not url.password and not url.query and not url.fragment)
+    except (ValueError,TypeError):return False
+
+def reserve_mail_quota():
+    # Independent transaction BEFORE holding the challenge/user write lock,
+    # including SQLite, which cannot support two simultaneous writers.
+    from .rate_limit import allow
+    return bool(mail_ready() and allow('transactional_email_daily',mail_provider(),80,86400))
 
 def send_mail(email, purpose, code):
+    provider=mail_provider()
+    if not mail_ready():raise RuntimeError('Mail service not configured')
     url=os.environ['APP_PUBLIC_URL'].rstrip('/')+'/#'+('verify-email' if purpose=='verify' else 'reset-password')+'='+code
     msg=EmailMessage();msg['From']=os.environ['SMTP_FROM'];msg['To']=email;msg['Subject']='SpardhaAI account verification' if purpose=='verify' else 'SpardhaAI password reset'
     msg.set_content('Open this secure link within 30 minutes:\n'+url+'\nIf you did not request this, ignore the email.')
-    if os.getenv('RESEND_API_KEY'):
+    if provider=='resend':
         req=Request('https://api.resend.com/emails',data=json.dumps({'from':os.environ['SMTP_FROM'],'to':[email],'subject':str(msg['Subject']),'text':msg.get_content()}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+os.environ['RESEND_API_KEY']},method='POST')
         with urlopen(req,timeout=10) as response:json.load(response)
+        return
+    if provider=='brevo':
+        name,address=parseaddr(os.environ['SMTP_FROM'])
+        payload={'sender':{'name':name or 'SpardhaAI','email':address},'to':[{'email':email}],
+            'subject':str(msg['Subject']),'textContent':msg.get_content()}
+        req=Request('https://api.brevo.com/v3/smtp/email',data=json.dumps(payload).encode(),
+            headers={'Content-Type':'application/json','api-key':os.environ['BREVO_API_KEY']},method='POST')
+        with urlopen(req,timeout=10) as response:
+            data=json.load(response)
+            if not data.get('messageId'):raise ValueError('Email provider did not acknowledge delivery request')
         return
     with smtplib.SMTP(os.environ['SMTP_HOST'],int(os.getenv('SMTP_PORT','587')),timeout=10) as mail:
         mail.starttls(context=ssl.create_default_context())
@@ -46,11 +81,14 @@ def send_mail(email, purpose, code):
 def digest(value):return hashlib.sha256(value.encode()).hexdigest()
 
 def issue(db,u,purpose):
+    try:
+        if not reserve_mail_quota():return 'unavailable'
+    except Exception:return 'unavailable'
     now=datetime.utcnow()
     # User lock serializes challenge generation even across workers.
     db.query(User).filter_by(id=u.id).with_for_update().one()
     previous=db.query(Challenge).filter(Challenge.user_id==u.id,Challenge.purpose==purpose,Challenge.created_at>now-timedelta(minutes=2)).first()
-    if previous:return
+    if previous:return 'cooldown'
     db.query(Challenge).filter(Challenge.user_id==u.id,Challenge.purpose==purpose,Challenge.consumed_at.is_(None)).update({'consumed_at':now})
     code=secrets.token_urlsafe(40)
     db.add(Challenge(digest=digest(code),user_id=u.id,purpose=purpose,expires_at=now+timedelta(minutes=30)))
@@ -59,8 +97,8 @@ def issue(db,u,purpose):
         db.rollback()
         # Never disclose address existence through a provider error.
         print('Account mail delivery unavailable')
-        return
-    db.commit()
+        return 'unavailable'
+    db.commit();return 'queued'
 
 def consume(db,code,purpose):
     c=db.query(Challenge).filter_by(digest=digest(code),purpose=purpose).first()
@@ -118,7 +156,8 @@ def reset(v:PasswordReset,db=Depends(db_session)):
 @app.post('/api/auth/email/request')
 def request_verify(u=Depends(current_user),db=Depends(db_session)):
     if not mail_ready():raise HTTPException(503,'Email verification is not configured')
-    if not db.get(AccountVerification,u.id):issue(db,u,'verify')
+    if not db.get(AccountVerification,u.id):
+        if issue(db,u,'verify')=='unavailable':raise HTTPException(503,'Email delivery temporarily unavailable. Try again later.')
     return {'requested':True}
 
 @app.post('/api/auth/email/verify')

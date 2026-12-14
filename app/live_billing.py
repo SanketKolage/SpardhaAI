@@ -16,7 +16,7 @@ from pydantic import BaseModel,Field
 from html import escape
 from .main import app,Base,engine,db_session,current_user,admin,User,Question,PRICES,VerifyPayment,ensure_schema
 
-POLICY_VERSION='2026-12-14-v1'
+POLICY_VERSION='2026-12-14-v2'
 ORDER_ID=re.compile(r'^order_[A-Za-z0-9]{1,120}$')
 PAY_ID=re.compile(r'^pay_[A-Za-z0-9]{1,120}$')
 PAID=('paid','partially_refunded')
@@ -55,7 +55,7 @@ def gates(db):
     from .accounts import mail_ready
     p=merchant()
     # Support address is explicitly supplied by owner for PUBLIC display.
-    reviewed=db.query(Question).filter(Question.reviewed.is_(True),Question.source!='Original illustrative sample; not official').count()
+    reviewed=db.query(Question).filter(Question.reviewed.is_(True),~Question.source.in_(('Original illustrative sample; not official','Archived illustrative sample'))).count()
     checks={'live_mode_selected':mode()=='live','checkout_switch':flag('ENABLE_LIVE_CHECKOUT'),
             'live_credentials':configured(),'owner_launch_approved':flag('COMMERCIAL_LAUNCH_APPROVED'),
             'policies_approved':flag('PAYMENT_POLICIES_APPROVED'),
@@ -65,7 +65,7 @@ def gates(db):
             'production_backup_confirmed':flag('BILLING_BACKUP_VERIFIED'),
             'persistent_database':engine.dialect.name=='postgresql',
             'reviewed_content_minimum':reviewed>=100}
-    return {'ready':all(checks.values()),'checks':checks,'reviewed_questions':reviewed,'minimum_reviewed_questions':100,'mode':mode(),'policy_version':POLICY_VERSION}
+    return {'ready':all(checks.values()),'checks':checks,'reviewed_questions':reviewed,'minimum_reviewed_questions':100,'reviewed_shortfall':max(0,100-reviewed),'mode':mode(),'policy_version':POLICY_VERSION}
 
 def provider(path,payload=None):
     if not configured():raise HTTPException(503,'Live reconciliation credentials are not configured')
@@ -274,7 +274,7 @@ def policies():
 <h2>Service and delivery / सेवा व वितरण</h2><p>SpardhaAI is an independent MPSC preparation service, not affiliated with MPSC. Free study access remains available. Premium ₹149 and Pro ₹299 each purchase 30 days of digital access; prices shown at checkout are the amounts charged. Paid access begins after verified capture or, if a paid period already exists, after that period. Availability depends on the reviewed question bank and selected exam. No examination outcome is guaranteed. The tutor may be limited by available sources.</p><p>SpardhaAI ही स्वतंत्र MPSC अभ्यास सेवा आहे; आयोगाशी संलग्न नाही. मोफत अभ्यास उपलब्ध राहतो. Premium ₹149 व Pro ₹299 मध्ये प्रत्येकी ३० दिवसांचा डिजिटल प्रवेश मिळतो. पडताळलेल्या देयकानंतर किंवा चालू सशुल्क कालावधी संपल्यावर प्रवेश सुरू होतो. उपलब्ध प्रश्न व परीक्षेनुसार सराव मर्यादित असू शकतो. परीक्षेतील यशाची हमी नाही.</p>
 <h2>Payment, renewal and cancellation / देयक, नूतनीकरण व रद्द करणे</h2><p>Live payments use Razorpay hosted checkout. We do not collect card numbers, UPI PINs or banking credentials. These passes do not auto-renew. You may stop using the service at any time; no future charge occurs unless you choose to make another purchase.</p><p>प्रत्यक्ष देयक Razorpay च्या सुरक्षित चेकआउटद्वारे होते. कार्ड क्रमांक, UPI PIN किंवा बँक लॉगिन आम्ही घेत नाही. आपोआप नूतनीकरण होत नाही. पुन्हा खरेदी केल्याशिवाय पुढील शुल्क आकारले जाणार नाही.</p>
 <h2>Refunds and payment support / परतावा व देयक मदत</h2><p>For duplicate charges, payment without delivered access, or other refund requests, contact the merchant support address below with the order ID and description; never send payment secrets. The merchant reviews requests and applicable rights, confirms the outcome and, if granted, initiates the refund through the original payment provider. Bank processing timing depends on the payment method. A confirmed full refund ends access for that order; partial refunds are shown in history. Nothing here limits applicable consumer rights.</p><p>दुबार शुल्क, पैसे भरूनही प्रवेश न मिळणे किंवा इतर परतावा विनंतीसाठी ऑर्डर क्रमांक व समस्या खालील संपर्कावर कळवा; गोपनीय देयक माहिती पाठवू नका. व्यापारी विनंती तपासून पात्र परतावा मूळ देयक माध्यमातून करेल. बँक प्रक्रियेचा कालावधी माध्यमानुसार बदलतो. पूर्ण परताव्यानंतर त्या ऑर्डरचा प्रवेश संपतो. लागू ग्राहक हक्क अबाधित आहेत.</p>
-<h2>Privacy and accounts / गोपनीयता व खाते</h2><p>We store account information, learning progress, question attempts, payment order identifiers, entitlement dates and refund status to provide learning services, secure accounts and reconcile payments. Razorpay processes payment details under its own policies. Account export and closure are available in settings. Closure removes personal learning data and pseudonymizes the account; necessary payment records and backups may be retained for reconciliation, fraud prevention and applicable retention requirements. Contact the merchant for privacy or billing questions.</p><p>सेवा देण्यासाठी खाते माहिती, अभ्यास प्रगती, प्रश्न प्रयत्न, देयक ऑर्डर क्रमांक, प्रवेश कालावधी आणि परतावा स्थिती साठवली जाते. Razorpay स्वतःच्या धोरणानुसार देयक माहिती प्रक्रिया करते. सेटिंग्जमध्ये खाते निर्यात व बंद करण्याची सुविधा आहे. खाते बंद केल्यानंतर आवश्यक देयक नोंदी आणि बॅकअप संबंधित आवश्यकतांनुसार राखले जाऊ शकतात.</p><h2>Merchant and support / व्यापारी व मदत</h2>'''+contact+'''</main></body></html>''')
+<h2>Privacy and accounts / गोपनीयता व खाते</h2><p>We store account information, learning progress, question attempts, payment order identifiers, entitlement dates and refund status to provide learning services, secure accounts and reconcile payments. Razorpay processes payment details under its own policies. Account export and closure are available in settings. Closure removes personal learning data and pseudonymizes the account; necessary payment records and backups may be retained for reconciliation, fraud prevention and applicable retention requirements. Contact the merchant for privacy or billing questions. Transactional email providers process your address and account links for verification or recovery. The default tutor uses local retrieval; only when you opt in may your study question and reviewed public excerpts be sent to a configured external AI provider, which may process data according to its own privacy terms. Do not include personal information or secrets in tutor prompts.</p><p>सेवा देण्यासाठी खाते माहिती, अभ्यास प्रगती, प्रश्न प्रयत्न, देयक ऑर्डर क्रमांक, प्रवेश कालावधी आणि परतावा स्थिती साठवली जाते. Razorpay स्वतःच्या धोरणानुसार देयक माहिती प्रक्रिया करते. सेटिंग्जमध्ये खाते निर्यात व बंद करण्याची सुविधा आहे. खाते बंद केल्यानंतर आवश्यक देयक नोंदी आणि बॅकअप संबंधित आवश्यकतांनुसार राखले जाऊ शकतात. ईमेल पडताळणी व खाते पुनर्प्राप्तीसाठी ईमेल सेवा वापरली जाते. शिक्षकाचा स्थानिक शोध डीफॉल्ट आहे; आपण परवानगी दिल्यासच अभ्यास प्रश्न व सार्वजनिक संदर्भ बाह्य AI सेवेकडे पाठवले जाऊ शकतात. वैयक्तिक किंवा गोपनीय माहिती देऊ नका.</p><h2>Merchant and support / व्यापारी व मदत</h2>'''+contact+'''</main></body></html>''')
 
 
 @app.get('/api/admin/billing/live-orders')

@@ -68,7 +68,7 @@ def close_account(v:CloseRequest,u=Depends(current_user),db=Depends(db_session))
     db.query(PlanTask).filter_by(user_id=u.id).delete(synchronize_session=False)
     db.query(Challenge).filter_by(user_id=u.id).delete(synchronize_session=False)
     db.query(AccountVerification).filter_by(user_id=u.id).delete(synchronize_session=False)
-    db.query(Audit).filter_by(actor_id=u.id).delete(synchronize_session=False)
+    db.query(Audit).filter(Audit.actor_id==u.id,Audit.action!='test_payment_refund_confirmed').delete(synchronize_session=False)
     sub=db.query(Subscription).filter_by(user_id=u.id).first()
     if sub:sub.plan='free';sub.status='closed';sub.expires_at=None
     u.email='closed-'+secrets.token_hex(24)+'@invalid.example';u.name='Closed account';u.salt=secrets.token_hex(16);u.pw_hash=encode_pw(secrets.token_urlsafe(48),u.salt)
