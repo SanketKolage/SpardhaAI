@@ -1147,3 +1147,49 @@ def test_known_key_evidence_hold_blocks_individual_and_offline_approval(client):
     batch={'catalog_version':CATALOG_VERSION,'records':[{'item_key':item_key(p),**bank_approval(p)} for p in (held,okay)],'confirm_publication':True}
     assert client.post('/api/admin/review-bank/approve-batch',headers=adm,json=batch).status_code==409
     assert client.get('/api/questions',headers=student).json()['questions']==[]
+
+def test_prepared_batch_owner_preview_and_atomic_publication(client):
+    import hashlib,copy
+    from app.candidate_review import CandidateApproval
+    h=reg(client,'student@example.com'); adm=reg(client,'admin@example.com')
+    paper='c'*64; key='d'*64; source='Isolated synthetic paper fixture'
+    raw='Synthetic source text'
+    def ref(n):return hashlib.sha256((paper+':A:'+str(n)).encode()).hexdigest()
+    candidates=[{'source':source,'page':3,'number':n,'reference_id':ref(n),'raw_bilingual_question':raw,'suggested_answer_index':1} for n in (1,2)]
+    assert client.post('/api/admin/import/candidates',headers=adm,json={'candidates':candidates}).json()['inserted']==2
+    records=[]; evidence=[]
+    for n in (1,2):
+        draft={'subject':'Mathematics','exam':'Group B','en':f'Synthetic fixture question {n}?','mr':f'चाचणीसाठी प्रश्न {n}?','options':['One','Two','Three','Four'],'correct':1,'explanation_en':'Only a test.','explanation_mr':'फक्त चाचणी.','source':'Synthetic fixture for tests'}
+        row={'reference_id':ref(n),'source':source,'page':3,'number':n,'text_sha256':hashlib.sha256(raw.encode()).hexdigest()}
+        evidence.append(dict(row,evidence={'paper_sha256':paper,'record_key':'A:'+str(n),'exam':'Group B','year':'2026','key_status':'publisher_pair_byte_match_ocr_pending','booklet':'A','number':n,'paper_url':'https://mpsc.gov.in/test-paper','key_url':'https://mpsc.gov.in/test-key','key_sha256':key,'key_page':1,'key_option_one_based':2}))
+        records.append(dict(row,question=draft,checked_visual_source=True,checked_key_row=True))
+    path='/api/admin/content-quality'
+    assert client.post(path+'/attach-evidence',headers=adm,json={'records':evidence}).status_code==200
+    assert client.post(path+'/prepare',headers=adm,json={'records':records}).json()['prepared']==2
+    payload={'records':records}
+    assert client.post(path+'/publication-preview',headers=h,json=payload).status_code==403
+    preview=client.post(path+'/publication-preview',headers=adm,json=payload)
+    assert preview.status_code==200,preview.text
+    p=preview.json(); assert p['count']==2 and p['published']==0
+    assert client.get('/api/questions?year=2026',headers=h).json()['questions']==[]
+    rejected=copy.deepcopy(payload);rejected['records'][1]['question']['correct']=0
+    assert client.post(path+'/publication-preview',headers=adm,json=rejected).status_code==409
+    assert client.get('/api/questions?year=2026',headers=h).json()['questions']==[]
+    confirm=dict(payload,preview_digest=p['preview_digest'],accepts_documented_checks=True,confirms_redistribution_rights=True,approves_publication=True)
+    assert client.post(path+'/publish-prepared',headers=h,json=confirm).status_code==403
+    assert client.post(path+'/publish-prepared',headers=adm,json=dict(confirm,confirms_redistribution_rights=False)).status_code==422
+    assert client.post(path+'/publish-prepared',headers=adm,json=dict(confirm,preview_digest='a'*64)).status_code==409
+    # A changed question must invalidate the entire batch.
+    qid=p['questions'][1]['question_id']
+    changed=copy.deepcopy(records[1]['question']);changed['explanation_en']='Changed after preview.'
+    assert client.patch(f'/api/admin/questions/{qid}',headers=adm,json=changed).status_code==200
+    assert client.post(path+'/publish-prepared',headers=adm,json=confirm).status_code==409
+    assert client.get('/api/questions?year=2026',headers=h).json()['questions']==[]
+    assert client.patch(f'/api/admin/questions/{qid}',headers=adm,json=records[1]['question']).status_code==200
+    published=client.post(path+'/publish-prepared',headers=adm,json=confirm)
+    assert published.status_code==200,published.text
+    assert published.json()['published']==2
+    assert len(client.get('/api/questions?year=2026',headers=h).json()['questions'])==2
+    with SessionLocal() as db:
+        assert db.query(CandidateApproval).count()==2
+    assert client.post(path+'/publish-prepared',headers=adm,json=confirm).status_code==409
