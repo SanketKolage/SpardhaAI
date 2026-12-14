@@ -342,7 +342,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.12.2'
+    assert health.status_code==200 and health.json()['release']=='0.13.0'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -905,3 +905,34 @@ def test_live_capture_reconcile_refund_and_mode_separation(client,monkeypatch):
     assert client.get('/api/billing/status',headers=h).json()['mode']=='live'
     assert client.post('/api/billing/order',headers=h,json={'plan':'premium'}).status_code==403
     assert client.post('/api/billing/recurring',headers=h,json={'plan':'premium'}).status_code==403
+
+
+def test_public_daily_challenge_uses_reviewed_content_and_grades_without_account(client, monkeypatch):
+    from app import daily_challenge
+    from app.question_generation import PREFIX
+    monkeypatch.setattr(daily_challenge, 'india_day', lambda: '2026-12-14')
+    assert client.get('/daily').status_code == 200
+    assert client.get('/api/daily/challenge').json()['questions'] == []
+    with SessionLocal() as db:
+        ids=[]
+        for i in range(5):
+            q=Question(subject='Mathematics', exam='Group B', en=f'Test question {i}', mr=f'चाचणी प्रश्न {i}',options=json.dumps(['1','2','3','4']),correct=1,
+                       explanation_en='Synthetic test explanation',explanation_mr='चाचणी स्पष्टीकरण',reviewed=True,source='Synthetic reviewed fixture')
+            db.add(q);db.flush();ids.append(q.id)
+        for source in ('Original illustrative sample; not official', 'Archived illustrative sample', PREFIX, 'Draft question'):
+            db.add(Question(subject='Mathematics',exam='Group B',en='Excluded question',mr='वगळलेला प्रश्न',options=json.dumps(['1','2','3','4']),correct=0,explanation_en='Test',explanation_mr='चाचणी',reviewed=source!='Draft question',source=source))
+        db.commit()
+    data=client.get('/api/daily/challenge').json()
+    assert data==client.get('/api/daily/challenge').json()
+    assert len(data['questions'])==3
+    assert all(q['id'] in ids and 'correct_index' not in q and 'explanation_en' not in q for q in data['questions'])
+    assert client.post('/api/daily/grade',json={'token':data['token'],'answers':[0]}).status_code==422
+    assert client.post('/api/daily/grade',json={'token':data['token'],'answers':[0,4,1]}).status_code==422
+    graded=client.post('/api/daily/grade',json={'token':data['token'],'answers':[1,0,1]})
+    assert graded.status_code==200 and graded.json()['score']==2 and graded.json()['total']==3
+    assert graded.json()['results'][0]['correct_index']==1
+    with SessionLocal() as db:
+        q=db.get(Question,data['questions'][0]['id']);q.reviewed=False;db.commit()
+    assert client.post('/api/daily/grade',json={'token':data['token'],'answers':[1,1,1]}).status_code==409
+    monkeypatch.setattr(daily_challenge,'india_day',lambda:'2026-12-15')
+    assert client.post('/api/daily/grade',json={'token':data['token'],'answers':[1,1,1]}).status_code==409

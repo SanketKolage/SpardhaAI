@@ -1,0 +1,9 @@
+# Daily MPSC Challenge (0.13.0)
+
+Public, bilingual, no-signup practice at /daily, linked from sign-in and student dashboard. Each day in India Standard Time, a deterministic selection of up to three owner-reviewed, bilingual, non-demo, non-generated, non-diagram questions is served. The API never includes correct answers or explanations until submission. An expiring HMAC token binds the day's IDs and exact question revision; edits/unpublishing invalidate submission. The shared rate limiter bounds public API requests. No payment, new schema, AI provider, external analytics, account registration, or background job is required.
+
+Guest answers are graded on server and are not recorded in student analytics. The optional streak lives only in local browser storage and is not an account or anti-cheat metric. Sharing copies or invokes the device share sheet for the date's score and public link only; no account data is included. No posting happens automatically. Scores are for informal practice, not a verified leaderboard or competitive exam.
+
+**Growth experiment:** Share /daily on WhatsApp groups, Telegram or Instagram bio (with group permission). Use the existing reviewed question bank until new content is approved. Track clicks and sign-up conversion only through approved privacy-preserving instrumentation later; no claim of actual growth yet. With a small bank, repeated questions are expected. The feature deliberately does not expose drafts, answer keys, or any paid-only content.
+
+**Tests:** standard-library daily logic, API integration regression, JavaScript syntax check, public desktop/mobile smoke once deployed. Confirm the challenge API does not expose answer keys; finish a quiz; switch language; share only guest score/link; verify unauthenticated access and approved-content restriction.
