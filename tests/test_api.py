@@ -335,7 +335,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.12.0'
+    assert health.status_code==200 and health.json()['release']=='0.12.1'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -884,6 +884,11 @@ def test_live_capture_reconcile_refund_and_mode_separation(client,monkeypatch):
     assert client.get('/api/billing/status',headers=h).json()['plan']=='free'
     assert client.get('/api/admin/billing/live-orders',headers=h).status_code==403
     assert len(client.get('/api/admin/billing/live-orders',headers=adm).json())==2
+    # Exercise the mode rollback in a new rate-limit window; the prior scenario
+    # deliberately exceeds a normal student's requests in a minute.
+    from app.rate_limit import RequestWindow
+    with SessionLocal() as db:
+        db.query(RequestWindow).delete();db.commit()
     # Even accidental return to test mode must not grant legacy test access.
     with SessionLocal() as db:
         sub=db.query(Subscription).filter_by(user_id=uid).one()
