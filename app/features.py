@@ -40,9 +40,14 @@ class StartMock(BaseModel):
     count:int=Field(default=20,ge=1,le=100)
     demo:bool=False
     year:str=Field(default='',max_length=4)
+    origin:str=Field(default='reviewed',pattern='^(reviewed|generated)$')
+    strategy:str=Field(default='random',pattern='^(random|pattern|adaptive)$')
 
-def eligible(db,exam='All MPSC',subject='',demo=False,year=''):
+def eligible(db,exam='All MPSC',subject='',demo=False,year='',origin='reviewed'):
     q=db.query(Question).filter(Question.source=='Original illustrative sample; not official' if demo else Question.reviewed.is_(True))
+    from .question_generation import PREFIX
+    if origin not in ('reviewed','generated') or (origin=='generated' and (demo or year)):raise HTTPException(422,'Generated practice cannot be combined with demo or official PYQ year')
+    if not demo:q=q.filter(Question.source.startswith(PREFIX) if origin=='generated' else ~Question.source.startswith(PREFIX))
     if exam!='All MPSC' and not demo:q=q.filter(Question.exam.in_([exam,'All MPSC']+(['Group B/C'] if exam in ('Group B','Group C') else [])))
     if subject:q=q.filter_by(subject=subject)
     if year:
@@ -62,7 +67,8 @@ def start_mock(v:StartMock,u=Depends(current_user),db=Depends(db_session)):
     if db.query(MockSession).filter(MockSession.user_id==u.id,MockSession.started>=day_start_utc()).count()>=limits['mocks_per_day']:
         raise HTTPException(429,'Daily mock quota reached (resets at midnight IST)')
     from sqlalchemy import func
-    rows=eligible(db,v.exam,v.subject,v.demo,v.year).order_by(func.random()).limit(v.count).all()
+    from .intelligence import select_mock
+    rows=select_mock(db,eligible(db,v.exam,v.subject,v.demo,v.year,v.origin),v.count,'random' if v.demo else v.strategy,u.id,v.exam)
     if not rows:raise HTTPException(404,'No reviewed questions for this filter. Try another subject or exam.')
     snap=[dict(public_question(q),correct=q.correct,explanation_en=q.explanation_en,explanation_mr=q.explanation_mr) for q in rows]
     now=datetime.utcnow();m=MockSession(user_id=u.id,exam=v.exam,snapshot=json.dumps(snap,ensure_ascii=False),started=now,deadline=now+timedelta(seconds=90*len(rows)))
@@ -142,6 +148,8 @@ def list_pages(offset:int=0,limit:int=25,search:str='',u=Depends(admin),db=Depen
 def edit_question(qid:int,v:QuestionInput,u=Depends(admin),db=Depends(db_session)):
     q=db.get(Question,qid)
     if not q:raise HTTPException(404,'Question missing')
+    from .question_generation import generated
+    if generated(q.source) or generated(v.source):raise HTTPException(422,'Generated practice provenance is immutable; unpublish and regenerate instead')
     from .pyq import PYQPublication
     from .review_bank import ReviewBankEntry
     if db.query(ReviewBankEntry).filter_by(question_id=qid).first():raise HTTPException(422,'Source-bound review packet is immutable; unpublish it for correction')
@@ -277,6 +285,8 @@ def list_candidates(offset:int=0,limit:int=25,search:str='',status:str='pending'
 
 @app.post('/api/admin/import/candidates/{cid}/convert')
 def convert_candidate(cid:int,v:QuestionInput,u=Depends(admin),db=Depends(db_session)):
+    from .question_generation import generated
+    if generated(v.source):raise HTTPException(422,'Use generated-practice workflow')
     c=db.query(Candidate).filter_by(id=cid,status='pending').with_for_update().first()
     if not c:raise HTTPException(404,'Pending candidate not found')
     evidence=json.loads(c.payload).get('evidence')

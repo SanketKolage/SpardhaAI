@@ -335,7 +335,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.9.1'
+    assert health.status_code==200 and health.json()['release']=='0.10.0'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -609,3 +609,74 @@ def test_account_export_and_closure_isolated(client):
         assert not db.query(Attempt).filter_by(user_id=uid).count()
         assert not db.query(PlanTask).filter_by(user_id=uid).count()
         assert db.query(Subscription).filter_by(user_id=uid).one().status=='closed'
+
+def test_practice_generation_review_gate_and_mock_selection(client):
+    h=reg(client,'student@example.com');a=reg(client,'admin@example.com')
+    endpoint='/api/admin/intelligence/generate'
+    assert client.post(endpoint,headers=h,json={'count':3}).status_code==403
+    r=client.post(endpoint,headers=a,json={'count':8,'topic':'percentage','exam':'Group B'})
+    assert r.status_code==200,r.text
+    d=r.json();assert d['created']==8 and not d['reviewed'] and not d['official_pyq']
+    qid=d['ids'][0]
+    assert client.get('/api/questions?origin=generated',headers=h).json()['questions']==[]
+    assert client.post('/api/attempts',headers=h,json={'question_id':qid,'selected':0}).status_code==404
+    assert client.patch(f'/api/admin/questions/{qid}/review',headers=a).status_code==422
+    url=f'/api/admin/intelligence/drafts/{qid}/approve'
+    assert client.post(url,headers=h,json={'checked_bilingual':True,'checked_solution':True,'confirmed_not_official':True}).status_code==403
+    assert client.post(url,headers=a,json={'checked_bilingual':True,'checked_solution':False,'confirmed_not_official':True}).status_code==422
+    assert client.post(url,headers=a,json={'checked_bilingual':True,'checked_solution':True,'confirmed_not_official':True}).status_code==200
+    assert client.get('/api/questions',headers=h).json()['questions']==[]
+    result=client.get('/api/questions?origin=generated',headers=h).json()['questions']
+    assert len(result)==1 and result[0]['origin']=='generated_practice' and 'correct' not in result[0]
+    assert client.get('/api/intelligence/patterns',headers=h).json()['verified_evidence_records']==0
+    assert client.get('/api/questions?origin=generated&year=2026',headers=h).status_code==422
+    for strategy in ('pattern','adaptive'):
+        r=client.post('/api/mocks',headers=h,json={'count':1,'origin':'generated','strategy':strategy})
+        assert r.status_code==200,r.text
+        assert r.json()['questions'][0]['id']==qid and 'correct' not in r.json()['questions'][0]
+    assert client.get('/api/admin/intelligence',headers=h).status_code==403
+
+def test_live_retrieval_fallback_is_bounded_and_cited(client,monkeypatch):
+    from app import live_knowledge as live
+    from app import main
+    live._cache.clear()
+    seen=[]
+    def fake(site):
+        seen.append(site.url)
+        assert live.allowed(site.url)
+        return 'Maharashtra has 36 districts. Administratively, the state has six revenue divisions. The Konkan region receives heavy rainfall.'
+    monkeypatch.setattr(live,'fetch',fake)
+    monkeypatch.setattr(main,'external_answer',lambda *_:pytest.fail('Paid AI called'))
+    monkeypatch.delenv('ALLOW_BILLABLE_AI',raising=False)
+    h=reg(client,'student@example.com')
+    for _ in range(2):
+        d=client.post('/api/tutor',headers=h,json={'question':'Maharashtra districts','live_lookup':True}).json()
+        assert d['mode']=='live_official_excerpt',d
+        assert d['citations'][0]['url']==live.SITES[0].url and '36' in d['answer']
+    assert len(seen)==1
+    assert not live.allowed('https://sdma.maharashtra.gov.in.evil.example/en/maharashtra/')
+    assert not live.allowed('https://sdma.maharashtra.gov.in/en/maharashtra/?query=student')
+    d=client.post('/api/tutor',headers=h,json={'question':'capital of Mars','live_lookup':True}).json()
+    assert d['mode']=='no_verified_sources' and len(seen)==1
+    live._cache.clear()
+    def bad(site):raise ValueError('unavailable')
+    monkeypatch.setattr(live,'fetch',bad)
+    d=client.post('/api/tutor',headers=h,json={'question':'Maharashtra districts','live_lookup':True}).json()
+    assert d['mode']=='no_verified_sources'
+    live._cache.clear()
+
+def test_auto_generation_idempotent_and_bilingual_geography(client,monkeypatch):
+    from app import intelligence as intel
+    from app import live_knowledge as live
+    a=reg(client,'admin@example.com')
+    with SessionLocal() as db:
+        owner=db.query(User).filter_by(email='admin@example.com').one()
+        assert intel.generate_batch(db,owner.id,intel.GenerateInput(count=3),system=True)['created']==3
+        assert intel.generate_batch(db,owner.id,intel.GenerateInput(count=3),system=True)['created']==0
+    live._cache.clear()
+    monkeypatch.setattr(live,'fetch',lambda s:'Maharashtra has a 720-kilometer-long coastline and 36 districts.' if s.language=='en' else 'महाराष्ट्राला 720 किमी लांबीचा समुद्रकिनारा लाभला आहे. राज्याची 36 जिल्ह्यांमध्ये विभागणी केली आहे.')
+    res=client.post('/api/admin/intelligence/generate-geography',headers=a)
+    assert res.status_code==200,res.text
+    assert res.json()['created']==2 and not res.json()['reviewed']
+    assert client.post('/api/admin/intelligence/generate-geography',headers=a).json()['created']==0
+    live._cache.clear()

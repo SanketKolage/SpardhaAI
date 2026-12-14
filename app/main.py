@@ -133,7 +133,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 ensure_schema()
-app=FastAPI(title='SpardhaAI API',version='0.9.1',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.10.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -291,17 +291,18 @@ except Exception as exc:
     raise RuntimeError(startup_error('question-bank startup check',exc)) from None
 
 def public_question(q):
-    data={'id':q.id,'subject':q.subject,'exam':q.exam,'en':q.en,'mr':q.mr,'options':json.loads(q.options),'reviewed':q.reviewed,'source':q.source}
+    from .question_generation import generated
+    data={'id':q.id,'subject':q.subject,'exam':q.exam,'en':q.en,'mr':q.mr,'options':json.loads(q.options),'reviewed':q.reviewed,'source':q.source,'origin':'generated_practice' if generated(q.source) else ('demo' if q.source in ('Original illustrative sample; not official','Archived illustrative sample') else 'reviewed_content')}
     if q.media is not None:
         data['diagram']={'data_uri':'data:image/png;base64,'+q.media.png_b64,'alt_en':q.media.alt_en,'alt_mr':q.media.alt_mr,'sha256':q.media.sha256}
     return data
 @app.get('/api/questions')
-def questions(exam:str='All MPSC',subject:str='',limit:int=20,demo:bool=False,year:str='',db:Session=Depends(db_session),u:User=Depends(current_user)):
+def questions(exam:str='All MPSC',subject:str='',limit:int=20,demo:bool=False,year:str='',origin:str='reviewed',db:Session=Depends(db_session),u:User=Depends(current_user)):
     from .features import eligible
     from .entitlements import limits_for
     cap=limits_for(db,u.id)['practice_questions']
     if limit>cap:raise HTTPException(403,f'Your plan allows up to {cap} questions per practice session')
-    q=eligible(db,exam,subject,demo,year)
+    q=eligible(db,exam,subject,demo,year,origin)
     rows=q.order_by(Question.id if demo else func.random()).limit(min(max(limit,1),cap)).all()
     return {'questions':[public_question(x) for x in rows],'notice':'Illustrative sample questions, not official.' if demo else 'Admin-reviewed content only.'}
 class Answer(BaseModel): question_id:int;selected:int=Field(ge=0,le=3);nonce:str|None=Field(default=None,pattern=r'^[A-Za-z0-9_-]{8,64}$')
@@ -376,7 +377,7 @@ def external_answer(provider,model,key,question,context,language):
     with urlopen(req,timeout=15) as response:data=json.load(response)
     if provider=='gemini':return data['candidates'][0]['content']['parts'][0]['text']
     return data['choices'][0]['message']['content']
-class TutorPrompt(BaseModel): question:str=Field(min_length=3,max_length=1000);language:str='en'
+class TutorPrompt(BaseModel): question:str=Field(min_length=3,max_length=1000);language:str='en';live_lookup:bool=False
 @app.post('/api/tutor')
 def tutor(v:TutorPrompt,u:User=Depends(current_user),db:Session=Depends(db_session)):
     if v.language not in ('en','mr'):raise HTTPException(422,'Unsupported language')
@@ -395,6 +396,15 @@ def tutor(v:TutorPrompt,u:User=Depends(current_user),db:Session=Depends(db_sessi
         from .local_math import local_calculation
         computed=local_calculation(v.question,v.language)
         if computed is not None:return computed
+    # Live data is retrieved only for a missing/related MCQ, never over a
+    # reviewed exact key, conflict, or independently calculated answer.
+    if v.live_lookup and (fallback['mode']=='no_verified_sources' or
+            (fallback['mode']=='local_source_excerpt' and hits and hits[0].doc.kind=='question')):
+        from .intelligence import live_answer
+        response=live_answer(v.question,v.language,db)
+        if response is not None:return response
+        if fallback['mode']=='no_verified_sources':
+            fallback['answer'] += (' अधिकृत ऑनलाइन स्रोतांमध्येही संबंधित संदर्भ उपलब्ध नाही.' if v.language=='mr' else ' No matching available official online reference was found.')
     # The zero-cost default never calls any external AI even if old keys exist.
     # Exact key answers and source conflicts are handled locally in all modes.
     if not hits or not remote_allowed() or fallback['mode']!='local_source_excerpt':return fallback
@@ -437,12 +447,16 @@ def admin_questions(offset:int=0,limit:int=50,search:str='',u:User=Depends(admin
     return [dict(public_question(x),correct=x.correct,explanation_en=x.explanation_en,explanation_mr=x.explanation_mr) for x in db.query(Question).filter(Question.en.ilike('%'+search[:120]+'%') | Question.mr.ilike('%'+search[:120]+'%') | Question.source.ilike('%'+search[:120]+'%')).order_by(Question.id.desc()).offset(max(0,offset)).limit(min(100,max(1,limit)))]
 @app.post('/api/admin/questions')
 def add_question(v:QuestionInput,u:User=Depends(admin),db:Session=Depends(db_session)):
+    from .question_generation import generated
+    if generated(v.source):raise HTTPException(422,'Use the generated-practice workflow')
     q=Question(**v.model_dump(exclude={'options'}),options=json.dumps(v.options,ensure_ascii=False),reviewed=False)
     db.add(q);db.flush();db.add(Audit(actor_id=u.id,action='create_question',details=str(q.id)));db.commit();return {'id':q.id,'reviewed':False}
 @app.patch('/api/admin/questions/{qid}/review')
 def review_question(qid:int,u:User=Depends(admin),db:Session=Depends(db_session)):
     q=db.get(Question,qid)
     if not q:raise HTTPException(404,'Missing question')
+    from .question_generation import generated
+    if generated(q.source):raise HTTPException(422,'Use the generated-practice approval workflow')
     from .review_bank import ReviewBankEntry
     if db.query(ReviewBankEntry).filter_by(question_id=qid).first():raise HTTPException(422,'Use the source-bound review bank to approve this question')
     from .candidate_review import evidence_for
@@ -528,8 +542,8 @@ def billing_status(u:User=Depends(current_user),db:Session=Depends(db_session)):
 def health(db:Session=Depends(db_session)):
     try:db.execute(text('SELECT 1'))
     except Exception:raise HTTPException(503,'Database unavailable')
-    return {'status':'ok','release':'0.9.1','payment_mode':'test_only'}
-from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review
+    return {'status':'ok','release':'0.10.0','payment_mode':'test_only'}
+from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')
 def index():return FileResponse(ROOT/'static'/'index.html')
