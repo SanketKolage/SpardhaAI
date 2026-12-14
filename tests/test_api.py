@@ -335,7 +335,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.11.0'
+    assert health.status_code==200 and health.json()['release']=='0.11.1'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -747,3 +747,28 @@ def test_existing_ocr_evidence_backfill_preparation_and_approval(client):
     for year in ('2017','2020','2026'):
         assert client.get('/api/questions?year='+year,headers=h).status_code==200
     assert client.get('/api/questions?year=1900',headers=h).status_code==422
+
+def test_legacy_fingerprint_backfill_preserves_existing_publication(client):
+    import hashlib
+    from app.features import Candidate
+    adm=reg(client,'admin@example.com')
+    items=[{'source':'Synthetic legacy PDF test fixture','page':i,'number':i,'question':'Synthetic legacy text '+str(i),'suggested_answer_index':1} for i in (1,2)]
+    assert client.post('/api/admin/import/candidates',headers=adm,json={'candidates':items}).json()['inserted']==2
+    with SessionLocal() as db:
+        rows=db.query(Candidate).order_by(Candidate.id).all()
+        # Simulate a preexisting published record, not a new production approval.
+        q=Question(subject='Aptitude',exam='Talathi',en='Legacy synthetic fixture',mr='जुना नमुना प्रश्न',options=json.dumps(['A','B','C','D']),correct=1,explanation_en='Test',explanation_mr='चाचणी',source='Synthetic legacy PDF',reviewed=True)
+        db.add(q);db.flush();rows[1].status='converted';rows[1].question_id=q.id
+        manifest=[{'candidate_fingerprint':r.fingerprint,'source':r.source,'page':r.page,'number':json.loads(r.payload)['number'],'text_sha256':hashlib.sha256(json.loads(r.payload)['question'].encode()).hexdigest(),'evidence':{'paper_sha256':'a'*64,'record_key':'legacy:'+r.fingerprint[:48],'exam':'Talathi','year':'2023','key_status':'printed_compilation_only','flags':['legacy_ocr_unverified','duplicate_text_review']}} for r in rows]
+        db.commit()
+    path='/api/admin/content-quality/attach-evidence'
+    assert client.post(path,headers=adm,json={'records':manifest}).status_code==409
+    res=client.post(path,headers=adm,json={'records':manifest,'skip_published':True})
+    assert res.status_code==200,res.text
+    assert res.json()=={'attached':1,'unchanged':0,'skipped_published':1,'published':0}
+    again=client.post(path,headers=adm,json={'records':manifest,'skip_published':True}).json()
+    assert again['unchanged']==1 and again['skipped_published']==1
+    summary=client.get('/api/admin/content-quality',headers=adm).json()
+    assert summary['evidence_flags']['duplicate_text_review']==1
+    assert summary['evidence_status']=={'printed_compilation_only':1,'missing_structured_evidence':1}
+    assert client.get('/api/questions?exam=Talathi',headers=adm).json()['questions'][0]['id']==q.id

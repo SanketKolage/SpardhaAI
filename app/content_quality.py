@@ -24,6 +24,7 @@ def evidence_dict(e):
 class AttachEvidence(BaseModel):
     reference_id:str|None=Field(default=None,pattern='^[0-9a-f]{64}$')
     candidate_id:int|None=Field(default=None,ge=1)
+    candidate_fingerprint:str|None=Field(default=None,pattern='^[0-9a-f]{64}$')
     source:str=Field(min_length=1,max_length=500)
     page:int=Field(ge=1)
     number:int|None=None
@@ -31,19 +32,20 @@ class AttachEvidence(BaseModel):
     evidence:DraftEvidence
     @model_validator(mode='after')
     def identify(self):
-        if bool(self.reference_id)==bool(self.candidate_id):
+        if sum(bool(x) for x in (self.reference_id,self.candidate_id,self.candidate_fingerprint))!=1:
             raise ValueError('Exactly one existing candidate identity required')
         return self
 
 class EvidenceBatch(BaseModel):
     records:list[AttachEvidence]=Field(min_length=1,max_length=50)
+    skip_published:bool=False
 
 def candidate_lookup(db,records):
     sources={r.source for r in records}
     rows=db.query(Candidate).filter(Candidate.source.in_(sources)).with_for_update().all()
-    by_ref={};by_id={}
+    by_ref={};by_id={};by_fingerprint={}
     for c in rows:
-        data=json.loads(c.payload);by_id[c.id]=(c,data)
+        data=json.loads(c.payload);by_id[c.id]=(c,data);by_fingerprint[c.fingerprint]=(c,data)
         ref=data.get('reference_id')
         if ref:
             by_ref.setdefault(ref,[]).append((c,data))
@@ -53,6 +55,10 @@ def candidate_lookup(db,records):
             matches=by_ref.get(r.reference_id,[])
             if len(matches)!=1:raise HTTPException(409,'Unknown or ambiguous existing candidate reference; no records changed')
             c,d=matches[0]
+        elif getattr(r,'candidate_fingerprint',None):
+            found=by_fingerprint.get(r.candidate_fingerprint)
+            if not found:raise HTTPException(409,'Existing legacy candidate fingerprint/source not matched')
+            c,d=found
         else:
             found=by_id.get(r.candidate_id)
             if not found:raise HTTPException(409,'Existing candidate ID/source not matched')
@@ -66,11 +72,19 @@ def candidate_lookup(db,records):
 @app.post('/api/admin/content-quality/attach-evidence')
 def attach(v:EvidenceBatch,u=Depends(admin),db=Depends(db_session)):
     rows=candidate_lookup(db,v.records)
-    count=unchanged=0;seen=set()
+    count=unchanged=skipped=0;seen=set()
     for r,(c,d) in zip(v.records,rows):
         if c.status not in ('pending','converted'):raise HTTPException(409,'Only pending or converted drafts can receive evidence')
-        if c.question_id and db.get(Question,c.question_id).reviewed:raise HTTPException(409,'Withdraw a published question before changing its evidence')
+        if c.question_id and db.get(Question,c.question_id).reviewed:
+            if v.skip_published:
+                skipped+=1;continue
+            raise HTTPException(409,'Withdraw a published question before changing its evidence')
         e=evidence_dict(r.evidence)
+        if r.candidate_fingerprint:
+            if e['key_status'] in ('publisher_pair_byte_match_ocr_pending','publisher_key_match_paper_unconfirmed'):
+                raise HTTPException(422,'Legacy fingerprint alone cannot support publisher-document match claims')
+            if e['record_key']!='legacy:'+r.candidate_fingerprint[:48]:
+                raise HTTPException(422,'Legacy record key must bind its original candidate fingerprint')
         if e.get('number') is not None and e['number']!=r.number:raise HTTPException(422,'Evidence question number does not match original')
         if r.reference_id and e.get('booklet') and e.get('number'):
             expected=hashlib.sha256((e['paper_sha256']+':'+e['booklet']+':'+str(e['number'])).encode()).hexdigest()
@@ -97,23 +111,23 @@ def attach(v:EvidenceBatch,u=Depends(admin),db=Depends(db_session)):
         enriched=hashlib.sha256(json.dumps(d,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
         if not prior:db.add(CandidateIdentity(identity=ident,candidate_id=c.id,fingerprint=enriched))
         count+=1
-    db.add(Audit(actor_id=u.id,action='attach_private_candidate_evidence',details=json.dumps({'attached':count,'unchanged':unchanged,'published':0})))
+    db.add(Audit(actor_id=u.id,action='attach_private_candidate_evidence',details=json.dumps({'attached':count,'unchanged':unchanged,'skipped_published':skipped,'published':0})))
     try:db.commit()
     except IntegrityError:db.rollback();raise HTTPException(409,'Concurrent evidence conflict')
-    return {'attached':count,'unchanged':unchanged,'published':0}
+    return {'attached':count,'unchanged':unchanged,'published':0,**({'skipped_published':skipped} if v.skip_published else {})}
 
 @app.get('/api/admin/content-quality')
 def summary(u=Depends(admin),db=Depends(db_session)):
-    status=Counter();by_exam=Counter();evidence=Counter();prepared=Counter()
+    status=Counter();by_exam=Counter();evidence=Counter();prepared=Counter();flags=Counter()
     for c in db.query(Candidate).yield_per(150):
         status[c.status]+=1
         d=json.loads(c.payload);e=d.get('evidence')
         if e:
-            evidence[e['key_status']]+=1;by_exam[e['exam']]+=1
+            evidence[e['key_status']]+=1;by_exam[e['exam']]+=1;flags.update(e.get('flags',[]))
             if c.status=='converted':prepared[e['key_status']]+=1
         else:evidence['missing_structured_evidence']+=1
     return {'candidate_status':dict(status),'evidence_status':dict(evidence),'by_exam':dict(by_exam),
-            'converted_evidence':dict(prepared),'note':'Private document/answer-key evidence is not OCR or owner verification.'}
+            'converted_evidence':dict(prepared),'evidence_flags':dict(flags),'note':'Private document/answer-key evidence is not OCR or owner verification.'}
 
 class PreparedDraftItem(BaseModel):
     reference_id:str=Field(pattern='^[0-9a-f]{64}$')

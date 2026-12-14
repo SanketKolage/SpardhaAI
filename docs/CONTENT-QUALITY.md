@@ -19,3 +19,16 @@ all four options, final official key and commercial rights. An exact publisher-p
 approval must match the recorded official key URL and selected option. Never equate
 OCR, document matching or generation with full verification.
 Existing PDFs, user data, manifests and verification results are not committed to GitHub.
+
+## Legacy archive catch-up (0.11.1)
+Older imported items can be referenced by their original normalized candidate
+fingerprint, instead of a later reference ID. The source/page/text digest must
+still match; the evidence identity is `legacy:<first 48 fingerprint characters>`.
+Legacy fingerprint attachment cannot claim publisher-byte matching. The
+`supplied_key_row_correspondence_ocr_pending` status denotes only an existing
+supplied-paper/page/number locator and supplied final-key row match whose
+publisher viewer was previously checked. It does not imply verified OCR.
+Use optional `skip_published:true` only for an evidence migration: any already
+published question is left completely unchanged and counted separately.
+Duplicate text and ambiguous source locator flags are reported, not silently
+deleted or treated as confirmed duplicate official questions.

@@ -15,7 +15,7 @@ class DraftEvidence(BaseModel):
     record_key:str=Field(min_length=1,max_length=64,pattern='^[A-Za-z0-9:_-]+$')
     exam:Literal['Talathi','Group B','Group C','Group B/C','Rajyaseva','Police Bharti','ZP','Forest Guard','All MPSC']='Talathi'
     year:str=Field(pattern='^20[0-9]{2}$')
-    key_status:Literal['printed_compilation_only','no_final_key','official_change_notice_no_option','official_full_marks_no_score','mirror_key_suggestion','publisher_key_match_paper_unconfirmed','publisher_pair_byte_match_ocr_pending']
+    key_status:Literal['printed_compilation_only','no_final_key','official_change_notice_no_option','official_full_marks_no_score','mirror_key_suggestion','supplied_key_row_correspondence_ocr_pending','publisher_key_match_paper_unconfirmed','publisher_pair_byte_match_ocr_pending']
     flags:list[str]=Field(default_factory=list,max_length=20)
     question_id:str|None=Field(default=None,pattern='^[0-9]{6,18}$')
     option_ids:list[str]=Field(default_factory=list,max_length=4)
