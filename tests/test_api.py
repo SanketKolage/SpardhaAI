@@ -342,7 +342,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.13.1'
+    assert health.status_code==200 and health.json()['release']=='0.14.0'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -971,3 +971,52 @@ def test_study_coach_real_attempts_isolated_and_no_demo(client):
     assert ids[1] not in [q['id'] for q in session['questions']]
     assert client.post('/api/attempts',headers=h,json={'question_id':ids[0],'selected':2}).status_code==200
     assert client.get('/api/coach/overview',headers=h).json()['due']==0
+
+
+def test_free_ai_opt_in_failover_cache_and_quota(client,monkeypatch):
+    from app import free_ai, rag, main, rate_limit
+    free_ai.CACHE.clear();free_ai.COOLDOWN.clear()
+    h=reg(client,'student@example.com')
+    with SessionLocal() as db:
+        public=main.Source(title='River geography',body='Godavari is a river flowing through Maharashtra.',reviewed=True,url='https://maharashtra.gov.in/')
+        private=main.Source(title='Unpublished source',body='Godavari private OCR must not be sent upstream.',reviewed=False,url='https://maharashtra.gov.in/')
+        personal=main.Source(title='Private licensed source',body='Godavari is a major river.',reviewed=True,url='https://example.org/')
+        db.add_all([public,private,personal]);db.commit();sid=public.id
+    monkeypatch.setenv('ENABLE_FREE_AI','true')
+    monkeypatch.setenv('ALLOW_BILLABLE_AI','true')
+    monkeypatch.setenv('ENABLE_VECTOR_RAG','true')
+    monkeypatch.setenv('GEMINI_API_KEY','fake')
+    monkeypatch.setenv('GEMINI_FREE_PROJECT_CONFIRMED','true')
+    monkeypatch.setenv('OPENROUTER_API_KEY','fake')
+    monkeypatch.setenv('OPENAI_API_KEY','fake')
+    def forbidden(*args):pytest.fail('paid request must never be called')
+    monkeypatch.setattr(main,'external_answer',forbidden)
+    monkeypatch.setattr(rag,'embed',forbidden)
+    calls=[]
+    def generation(provider,model,key,question,evidence,language):
+        calls.append(provider)
+        assert len(evidence)==1 and evidence[0]['id']==sid
+        if provider=='gemini':raise TimeoutError()
+        return json.dumps({'answer':f'Godavari river flows through Maharashtra. [{sid}]','evidence':[{'id':str(sid),'quote':public_text}]})
+    public_text='Godavari is a river flowing through Maharashtra.'
+    monkeypatch.setattr(free_ai,'request_generation',generation)
+    prompt={'question':'Godavari river','language':'en'}
+    status=client.get('/api/tutor/status',headers=h).json()
+    assert status['free_generation_enabled'] and not status['external_embeddings_enabled']
+    assert client.post('/api/tutor',headers=h,json=prompt).json()['mode']=='local_source_excerpt'
+    assert calls==[]
+    prompt['allow_external']=True
+    d=client.post('/api/tutor',headers=h,json=prompt).json()
+    assert d['mode']=='free_openrouter' and not d['cached'] and calls==['gemini','openrouter']
+    assert client.post('/api/tutor',headers=h,json=prompt).json()['cached']
+    assert calls==['gemini','openrouter']
+    monkeypatch.setattr(rate_limit,'allow',lambda *a:False)
+    # Call the router directly: HTTP middleware may also use the quota helper.
+    with SessionLocal() as db:
+        hits=rag.retrieve_hits('Godavari river',db)
+        from app.local_rag import local_answer
+        fallback=local_answer('Godavari river',hits,'en')
+        assert free_ai.answer_or_local(999,'Godavari river','en',hits,fallback,True)==fallback
+        assert free_ai.answer_or_local(999,'Godavari river my email me@example.com','en',hits,fallback,True)==fallback
+    assert calls==['gemini','openrouter']
+    free_ai.CACHE.clear();free_ai.COOLDOWN.clear()

@@ -16,7 +16,9 @@ class Embedding(Base):
     vector=Column(Text,nullable=False)
 ensure_schema()
 
-def remote_allowed():return os.getenv('ALLOW_BILLABLE_AI','').lower()=='true'
+def remote_allowed():
+    from .free_ai import enabled as free_enabled
+    return not free_enabled() and os.getenv('ALLOW_BILLABLE_AI','').lower()=='true'
 def enabled():return remote_allowed() and os.getenv('ENABLE_VECTOR_RAG','').lower()=='true' and bool(os.getenv('OPENAI_API_KEY'))
 def model():return os.getenv('OPENAI_EMBEDDING_MODEL','text-embedding-3-small')
 def fingerprint(s):return hashlib.sha256((model()+'\0'+str(s.id)+'\0'+s.title+'\0'+s.body).encode()).hexdigest()
@@ -81,8 +83,9 @@ def retrieve_hits(query,db):
 
 @app.get('/api/tutor/status')
 def tutor_status(u=Depends(current_user),db=Depends(db_session)):
+    from .free_ai import status as free_status
     eligible=sum(1 for _ in reviewed_docs(db))
-    return {'mode':'local_hybrid','retrieval':'bm25_sparse_char_cosine_rrf','eligible_reviewed_documents':eligible,
+    return {**free_status(),'mode':'local_hybrid','retrieval':'bm25_sparse_char_cosine_rrf','eligible_reviewed_documents':eligible,
             'external_generation_enabled':remote_allowed() and bool(os.getenv('GEMINI_API_KEY') or os.getenv('OPENAI_API_KEY')),
             'external_embeddings_enabled':enabled(),'generative_model_in_local_mode':False,'local_calculation_enabled':True,'live_official_lookup_enabled':True,'live_source_scope':'allowlisted official websites and timestamped feeds'}
 

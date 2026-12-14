@@ -133,7 +133,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 ensure_schema()
-app=FastAPI(title='SpardhaAI API',version='0.13.1',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.14.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -377,7 +377,7 @@ def external_answer(provider,model,key,question,context,language):
     with urlopen(req,timeout=15) as response:data=json.load(response)
     if provider=='gemini':return data['candidates'][0]['content']['parts'][0]['text']
     return data['choices'][0]['message']['content']
-class TutorPrompt(BaseModel): question:str=Field(min_length=3,max_length=1000);language:str='en';live_lookup:bool=False
+class TutorPrompt(BaseModel): question:str=Field(min_length=3,max_length=1000);language:str='en';live_lookup:bool=False;allow_external:bool=False
 @app.post('/api/tutor')
 def tutor(v:TutorPrompt,u:User=Depends(current_user),db:Session=Depends(db_session)):
     if v.language not in ('en','mr'):raise HTTPException(422,'Unsupported language')
@@ -405,6 +405,9 @@ def tutor(v:TutorPrompt,u:User=Depends(current_user),db:Session=Depends(db_sessi
         if response is not None:return response
         if fallback['mode']=='no_verified_sources':
             fallback['answer'] += (' अधिकृत ऑनलाइन स्रोतांमध्येही संबंधित संदर्भ उपलब्ध नाही.' if v.language=='mr' else ' No matching available official online reference was found.')
+    from .free_ai import enabled as free_enabled,answer_or_local
+    if free_enabled():
+        return answer_or_local(u.id,v.question,v.language,hits,fallback,v.allow_external)
     # The zero-cost default never calls any external AI even if old keys exist.
     # Exact key answers and source conflicts are handled locally in all modes.
     if not hits or not remote_allowed() or fallback['mode']!='local_source_excerpt':return fallback
@@ -550,7 +553,7 @@ def health(db:Session=Depends(db_session)):
     try:db.execute(text('SELECT 1'))
     except Exception:raise HTTPException(503,'Database unavailable')
     from .live_billing import mode,flag
-    return {'status':'ok','release':'0.13.1','payment_mode':'test_only' if mode()=='test' else 'live_mode_switch_on' if flag('ENABLE_LIVE_CHECKOUT') else 'live_checkout_paused'}
+    return {'status':'ok','release':'0.14.0','payment_mode':'test_only' if mode()=='test' else 'live_mode_switch_on' if flag('ENABLE_LIVE_CHECKOUT') else 'live_checkout_paused'}
 from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence, content_quality, live_billing, daily_challenge, coach
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')
