@@ -335,7 +335,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.10.0'
+    assert health.status_code==200 and health.json()['release']=='0.10.1'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413
@@ -644,14 +644,14 @@ def test_live_retrieval_fallback_is_bounded_and_cited(client,monkeypatch):
     def fake(site):
         seen.append(site.url)
         assert live.allowed(site.url)
-        return 'Maharashtra has 36 districts. Administratively, the state has six revenue divisions. The Konkan region receives heavy rainfall.'
+        return 'Maharashtra is a state. Administratively, the state is divided into six revenue divisions comprising 36 districts. The Konkan region receives heavy rainfall.'
     monkeypatch.setattr(live,'fetch',fake)
     monkeypatch.setattr(main,'external_answer',lambda *_:pytest.fail('Paid AI called'))
     monkeypatch.delenv('ALLOW_BILLABLE_AI',raising=False)
     h=reg(client,'student@example.com')
     for _ in range(2):
         d=client.post('/api/tutor',headers=h,json={'question':'Maharashtra districts','live_lookup':True}).json()
-        assert d['mode']=='live_official_excerpt',d
+        assert d['mode']=='live_official_fact',d
         assert d['citations'][0]['url']==live.SITES[0].url and '36' in d['answer']
     assert len(seen)==1
     assert not live.allowed('https://sdma.maharashtra.gov.in.evil.example/en/maharashtra/')
@@ -680,3 +680,19 @@ def test_auto_generation_idempotent_and_bilingual_geography(client,monkeypatch):
     assert res.json()['created']==2 and not res.json()['reviewed']
     assert client.post('/api/admin/intelligence/generate-geography',headers=a).json()['created']==0
     live._cache.clear()
+
+def test_live_current_affairs_timestamped_feed(client):
+    from datetime import datetime,timedelta
+    from app.official_feeds import OfficialItem,FeedState
+    h=reg(client,'student@example.com')
+    now=datetime.utcnow()
+    with SessionLocal() as db:
+        db.add(FeedState(feed='pib',checked=now,success=now,error=None))
+        db.add(OfficialItem(id='a'*64,feed='pib',title='Synthetic CI official headline fixture',url='https://pib.gov.in/PressReleasePage.aspx?PRID=1',published=now-timedelta(hours=1)))
+        db.commit()
+    d=client.post('/api/tutor',headers=h,json={'question':'latest current affairs','live_lookup':True}).json()
+    assert d['mode']=='official_headlines' and d['citations'][0]['url'].startswith('https://pib.gov.in/')
+    with SessionLocal() as db:
+        db.get(FeedState,'pib').success=now-timedelta(days=2);db.commit()
+    d=client.post('/api/tutor',headers=h,json={'question':'latest current affairs','live_lookup':True}).json()
+    assert d['mode']=='cached_official_headlines' and 'freshness is not guaranteed' in d['answer']

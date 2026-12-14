@@ -133,7 +133,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 ensure_schema()
-app=FastAPI(title='SpardhaAI API',version='0.10.0',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.10.1',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -542,7 +542,7 @@ def billing_status(u:User=Depends(current_user),db:Session=Depends(db_session)):
 def health(db:Session=Depends(db_session)):
     try:db.execute(text('SELECT 1'))
     except Exception:raise HTTPException(503,'Database unavailable')
-    return {'status':'ok','release':'0.10.0','payment_mode':'test_only'}
+    return {'status':'ok','release':'0.10.1','payment_mode':'test_only'}
 from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')

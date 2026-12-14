@@ -101,6 +101,29 @@ with tempfile.TemporaryDirectory() as d:
             page.locator('#sourceform button').click()
             expect(page.get_by_text('Godavari source',exact=True)).to_be_visible()
             print('PASS admin owner setup and source draft')
+            # Generated practice is separate from official/reviewed PYQ content.
+            expect(page.locator('#intelligencePanel')).to_be_visible()
+            page.locator('#intelligencePanel input[name=count]').fill('1')
+            page.locator('#intelligencePanel select[name=topic]').select_option('percentage')
+            page.get_by_role('button',name='Generate private drafts',exact=True).click()
+            generated_row=page.locator('#iqDrafts details').first
+            expect(generated_row).to_be_visible(timeout=10000)
+            generated_row.locator('summary').click()
+            expect(generated_row).to_contain_text('Generated practice (not official PYQ)')
+            for label in ('bilingual','solution','origin'):
+                generated_row.locator('[name='+label+']').check()
+            generated_row.get_by_role('button',name='Approve practice question').click()
+            expect(page.locator('#intelligencePanel')).to_contain_text('0 / 1')
+            nav('MCQ Practice')
+            expect(page.locator('#originFilter')).to_have_value('reviewed')
+            page.locator('#originFilter').select_option('generated')
+            expect(page.locator('#yearFilter')).to_be_disabled()
+            page.get_by_role('button',name='Start practicing').click()
+            expect(page.locator('.badge').filter(has_text='Generated practice · not PYQ')).to_be_visible()
+            page.get_by_role('button',name='Finish session',exact=True).click()
+            expect(page.get_by_role('heading',name='Your results')).to_be_visible()
+            nav('Admin panel')
+            print('PASS generated draft, explicit approval and separate student practice UI')
             expect(page.get_by_role('heading',name='Operational readiness')).to_be_visible()
             cand={'source':'Synthetic Talathi 2023 browser paper','page':2,'number':1,'question':'Synthetic OCR review browser question','options':['One','Two','Three','Four'],
                   'evidence':{'paper_sha256':'c'*64,'record_key':'browser-test-1','exam':'Talathi','year':'2023','key_status':'no_final_key','flags':['synthetic_test_only']}}

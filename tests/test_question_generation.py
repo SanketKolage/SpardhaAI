@@ -40,3 +40,15 @@ class TestQuestionGeneration(unittest.TestCase):
         self.assertEqual(len(list(geography_drafts(en,mr.replace('36','35').replace('720','721')))),0)
 
 if __name__=='__main__':unittest.main()
+
+class TestLiveFactExtraction(unittest.TestCase):
+    def test_marathi_district_total_not_heatwave_subset(self):
+        from types import SimpleNamespace
+        from app.live_knowledge import state_fact
+        body='महाराष्ट्र भारताच्या पश्चिम व मध्य द्वीपकल्पीय प्रदेशात वसलेला आहे. प्रशासकीयदृष्ट्या राज्याची सहा महसूल विभाग आणि 36 जिल्ह्यांमध्ये विभागणी करण्यात आली आहे. महाराष्ट्रातील 15 जिल्हे उष्णतेच्या लाटेच्या दृष्टीने अतिसंवेदनशील असतात.'
+        d=SimpleNamespace(id='live-mh_mr',language='mr',title='SDMA',url='https://sdma.maharashtra.gov.in/महाराष्ट्र/',body=body,source_reference='test fixture')
+        result=state_fact('महाराष्ट्रात किती जिल्हे आहेत?','mr',[d])
+        self.assertIn('36',result['answer'])
+        self.assertNotIn('15',result['answer'])
+        self.assertIsNone(state_fact('महाराष्ट्रात उष्णतेच्या लाटेचे किती जिल्हे आहेत?','mr',[d]))
+        self.assertIsNone(state_fact('महाराष्ट्रात किती जिल्हे आहेत?','mr',[SimpleNamespace(**{**vars(d),'body':'महाराष्ट्रातील 15 जिल्हे उष्णतेच्या लाटेच्या दृष्टीने अतिसंवेदनशील असतात.'})]))

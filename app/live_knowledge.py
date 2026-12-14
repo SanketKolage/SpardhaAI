@@ -93,6 +93,39 @@ def status():
              'checked':stamp(_cache.get(s.key,{}).get('checked')),'success':stamp(_cache.get(s.key,{}).get('success')),
              'error':_cache.get(s.key,{}).get('error')} for s in SITES]
 
+def state_fact(query,lang,docs):
+    """For common count questions, use a contextual aggregate fact instead
+    of a high-scoring paragraph about a subset of districts."""
+    from .question_generation import DEVA
+    text=' '.join(query.casefold().rstrip('?.।!').split())
+    # Deliberately narrow question intents: no answering heatwave/district
+    # subsets or unrelated statistics merely because they contain 'district'.
+    district=bool(re.fullmatch(r'(?:maharashtra (?:total )?districts|(?:how many|total number of) (?:total )?districts (?:(?:are (?:there )?in|does) )?maharashtra(?: have)?|districts in maharashtra|महाराष्ट्र(?:ात|ातील|ामध्ये)?(?: एकूण)? किती जिल्हे(?: आहेत)?|महाराष्ट्र(?:ात|ातील|ामध्ये)? जिल्हे किती(?: आहेत)?|महाराष्ट्र जिल्हे)',text))
+    coast=bool(re.fullmatch(r'(?:maharashtra(?:’s|\'s)? coastline(?: length)?|(?:what is the |how long is )maharashtra(?:’s|\'s)? coastline(?: length)?|महाराष्ट्र(?:ाचा|ातील)? समुद्रकिनारा किती(?: किमी)?(?: लांब| लांबीचा)?(?: आहे)?|महाराष्ट्र समुद्रकिनारा)',text))
+    if not (district or coast):return None
+    for d in sorted(docs,key=lambda d:d.language!=lang):
+        if d.id not in ('live-mh_en','live-mh_mr'):continue
+        # Match a complete aggregate sentence and avoid any subset counts.
+        for sentence in re.split(r'(?<=[.!?।])\s+|\n+',d.body):
+            t=sentence.casefold().translate(DEVA)
+            if district:
+                regex=r'\b(?:divided|division)\b.{0,120}?\b(\d{1,3}) districts\b' if d.language=='en' else r'प्रशासकीयदृष्ट्या.{0,160}?(\d{1,3})\s*जिल्ह्यांमध्ये विभागणी'
+            else:
+                regex=r'\b(\d{2,4})\s*[-– ]\s*kilometer[- ]long coastline' if d.language=='en' else r'(\d{2,4})\s*किमी लांबीचा समुद्रकिनारा'
+            m=re.search(regex,t)
+            if not m:continue
+            value=int(m.group(1))
+            if not 0<value<5000:continue
+            if lang=='mr':
+                answer=f'महाराष्ट्रात {value} जिल्हे आहेत.' if district else f'महाराष्ट्राचा समुद्रकिनारा सुमारे {value} किमी लांब आहे.'
+                answer+='\nस्रोत: महाराष्ट्र राज्य आपत्ती व्यवस्थापन प्राधिकरणाचा राज्याचा दृष्टिक्षेप.'
+            else:
+                answer=f'Maharashtra has {value} districts.' if district else f'Maharashtra has a coastline of approximately {value} km.'
+                answer+='\nSource: Maharashtra SDMA state overview.'
+            return {'mode':'live_official_fact','retrieval':'official_contextual_fact_extraction','answer':answer,
+                    'citations':[{'id':d.id,'title':d.title,'url':d.url,'kind':'live_official','source_reference':d.source_reference,'excerpt':sentence[:650]}]}
+    return None
+
 def lookup(query,lang):
     q=query.casefold()
     matches=[s for s in SITES if any(term in q for term in s.terms)]
@@ -108,11 +141,18 @@ def lookup(query,lang):
         if not row.get('success') or now()-row['success']>TTL:continue
         docs.append(SimpleNamespace(id='live-'+s.key,title=s.title,body=row['body'],url=s.url,
                     kind='live_official',source_reference='Fetched '+stamp(row['success']),language=s.language))
+    fact=state_fact(query,lang,docs)
+    if fact:return fact
     cleaned=re.sub(r'\b(?:how many|does|have|has|tell me|please|what is)\b',' ',query,flags=re.I)
     cleaned=re.sub(r'किती|आहेत|आहे|माहिती द्या',' ',cleaned)
     hits=rank(cleaned.strip() or query,docs,limit=2)
     if not hits:return None
-    h=hits[0]; c=citation(h); excerpt=h.passage.text[:650];c['excerpt']=excerpt
+    h=hits[0]; c=citation(h); excerpt=h.passage.text[:650];
+    if len(h.passage.text)>650:
+        cut=max(excerpt.rfind('. '),excerpt.rfind('। '))
+        if cut>=150:excerpt=excerpt[:cut+1]
+        else:excerpt=excerpt.rsplit(' ',1)[0]+'…'
+    c['excerpt']=excerpt
     # The extracted excerpt remains explicitly separate from reviewed answers.
     # Never claim it establishes an official answer key.
     prefix='अधिकृत संकेतस्थळावरील संबंधित उतारा (मूळ भाषा; प्रश्नाचे निश्चित उत्तर नाही):' if lang=='mr' else 'Related official website excerpt (original language; not a verified exam answer):'
