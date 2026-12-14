@@ -16,6 +16,15 @@ from .main import ensure_schema
 from .main import app,Base,engine,db_session,admin,Question,QuestionMedia,Audit,public_question,QuestionInput,User
 from .pyq_packet import CATALOG_VERSION,DIRECT,MIRROR,YEARS,item_key,validate_packet,sha,hash_bytes
 
+# Source-file re-audit found the Set A option agrees, but another recorded
+# booklet entry is inconsistent with the hash-matched final key. Hold the
+# immutable record until a corrected catalog/digest is independently reviewed.
+EVIDENCE_HOLDS={
+    '2019:A:77':'Supplied final key row: Set D is 2, staged row records 1.',
+    '2021:A:41':'Supplied final key row: Set D is 1, staged row records 2.',
+    '2025:A:40':'Supplied final key row: Set D is 3, staged row records 4.',
+}
+
 class ReviewCatalog(Base):
     __tablename__='review_catalogs'
     version=Column(String(80),primary_key=True)
@@ -116,7 +125,7 @@ def state(entry,q):
 def view(entry,q,full=False):
     r={'item_key':entry.item_key,'digest':entry.digest,'year':entry.year,'number':entry.number,
        'evidence_status':entry.evidence_status,'question_id':q.id,'subject':q.subject,'exam':q.exam,
-       'status':state(entry,q),'has_diagram':q.media is not None,
+       'status':state(entry,q),'has_diagram':q.media is not None,'evidence_hold':EVIDENCE_HOLDS.get(entry.item_key),
        'approved_at':entry.approved_at.isoformat() if entry.approved_at else None}
     if full:
         r.update(question=public_question(q),correct=q.correct,evidence=json.loads(entry.evidence_json),
@@ -164,7 +173,7 @@ def list_bank(status:str='pending',year:str='',offset:int=0,limit:int=20,priorit
     elif status=='published':q=q.filter(Question.reviewed.is_(True))
     elif status=='withdrawn':q=q.filter(Question.reviewed.is_(False),ReviewBankEntry.approved_at.is_not(None))
     if year:q=q.filter(ReviewBankEntry.year==year)
-    if priority:q=q.filter(ReviewBankEntry.evidence_status==DIRECT,~Question.media.has())
+    if priority:q=q.filter(ReviewBankEntry.evidence_status==DIRECT,~Question.media.has(),~ReviewBankEntry.item_key.in_(EVIDENCE_HOLDS))
     total=q.count()
     ordering=(ReviewBankEntry.year.desc(),ReviewBankEntry.number) if priority else (ReviewBankEntry.year,ReviewBankEntry.number)
     return {'catalog_version':CATALOG_VERSION,'total':total,'rows':[view(e,q) for e,q in q.order_by(*ordering).offset(max(0,offset)).limit(min(50,max(1,limit)))],
@@ -195,6 +204,7 @@ def validate_approval(db,key,v,catalog,batch=False):
     e=db.query(ReviewBankEntry).filter_by(item_key=key).with_for_update().first()
     if not e:raise HTTPException(404,'Review packet not staged')
     q=db.query(Question).filter_by(id=e.question_id).with_for_update().one()
+    if key in EVIDENCE_HOLDS:raise HTTPException(409,'Evidence hold: '+EVIDENCE_HOLDS[key]+' Review a corrected packet before publication.')
     if v.digest!=e.digest:raise HTTPException(409,'Review packet changed; reload')
     if not all((v.checked_paper,v.checked_options_and_text,v.checked_final_key,v.checked_content_rights)) or (q.media is not None and not v.checked_diagram):
         raise HTTPException(422,'Explicit paper, text, all options, final key and rights review required; check the diagram when present')
@@ -258,7 +268,7 @@ def readiness(u=Depends(admin),db=Depends(db_session)):
     rows=db.query(ReviewBankEntry,Question.reviewed).join(Question,Question.id==ReviewBankEntry.question_id).all()
     items=load_catalog(db)['items'];catalog=Counter(x[1] for x in items.values())
     pending=sum(not published for _,published in rows);published=sum(bool(published) for _,published in rows)
-    priority=db.query(ReviewBankEntry).join(Question).filter(Question.reviewed.is_(False),ReviewBankEntry.approved_at.is_(None),ReviewBankEntry.evidence_status==DIRECT,~Question.media.has()).count()
+    priority=db.query(ReviewBankEntry).join(Question).filter(Question.reviewed.is_(False),ReviewBankEntry.approved_at.is_(None),ReviewBankEntry.evidence_status==DIRECT,~Question.media.has(),~ReviewBankEntry.item_key.in_(EVIDENCE_HOLDS)).count()
     return {'catalog_installed':bool(items),'catalog_total':len(items),'catalog_direct_viewer':catalog[DIRECT],'catalog_mirror_only':catalog[MIRROR],
             'staged':len(rows),'pending_owner_review':pending,'priority_direct_text_pending':priority,'published_source_bound':published,
             'approved_questions_total':db.query(Question).filter_by(reviewed=True).count(),

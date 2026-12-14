@@ -1134,3 +1134,16 @@ def test_offline_review_batch_preview_atomicity_permissions_and_replay(client):
     assert client.patch(f'/api/admin/questions/{qid}/unpublish',headers=adm).status_code==200
     assert client.post(path,json=payload(good,True),headers=adm).status_code==409
     assert len(client.get('/api/questions',headers=student).json()['questions'])==1
+
+def test_known_key_evidence_hold_blocks_individual_and_offline_approval(client):
+    from app.pyq_packet import CATALOG_VERSION,item_key
+    adm=reg(client,'admin@example.com');student=reg(client,'holdstudent@example.test')
+    held=synthetic_bank_packet(number=40);okay=synthetic_bank_packet(number=39)
+    assert client.post('/api/admin/review-bank/catalog',json=bank_catalog_payload([held,okay]),headers=adm).status_code==200
+    assert client.post('/api/admin/review-bank/stage',json={'catalog_version':CATALOG_VERSION,'records':[held,okay]},headers=adm).status_code==200
+    assert client.get('/api/admin/review-bank/'+item_key(held),headers=adm).json()['evidence_hold']
+    assert client.get('/api/admin/review-bank?priority=true',headers=adm).json()['total']==1
+    assert client.post('/api/admin/review-bank/'+item_key(held)+'/approve',headers=adm,json=bank_approval(held)).status_code==409
+    batch={'catalog_version':CATALOG_VERSION,'records':[{'item_key':item_key(p),**bank_approval(p)} for p in (held,okay)],'confirm_publication':True}
+    assert client.post('/api/admin/review-bank/approve-batch',headers=adm,json=batch).status_code==409
+    assert client.get('/api/questions',headers=student).json()['questions']==[]
