@@ -7,6 +7,7 @@ from sqlalchemy import Column, String, DateTime
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from .main import ensure_schema
+from .payment_config import test_credentials,is_test_key
 from .main import app, Base, engine, db_session, PaymentOrder, Subscription, current_user, grant_payment
 
 class PaymentEvent(Base):
@@ -18,8 +19,8 @@ class PaymentEvent(Base):
 ensure_schema()
 
 def test_keys():
-    key=os.getenv('RAZORPAY_KEY_ID','');secret=os.getenv('RAZORPAY_KEY_SECRET','')
-    if not key.startswith('rzp_test_') or not secret:raise HTTPException(503,'Test payment provider unavailable')
+    key,secret,_=test_credentials()
+    if not is_test_key(key) or not secret:raise HTTPException(503,'Test payment provider unavailable')
     return key,secret
 
 def fetch_payment(payment_id):
@@ -74,7 +75,7 @@ def reconcile(db,event_id,event):
 @app.post('/api/billing/webhook')
 async def webhook(request:Request,x_razorpay_signature:str=Header(default=''),x_razorpay_event_id:str=Header(default=''),db=Depends(db_session)):
     test_keys()
-    secret=os.getenv('RAZORPAY_WEBHOOK_SECRET','')
+    _,_,secret=test_credentials()
     if not secret:raise HTTPException(503,'Test webhook is not configured')
     raw=await request.body()
     wanted=hmac.new(secret.encode(),raw,hashlib.sha256).hexdigest()

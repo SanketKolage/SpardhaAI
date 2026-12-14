@@ -1,4 +1,4 @@
-# Razorpay live launch runbook — SpardhaAI 0.12.1
+# Razorpay live launch runbook — SpardhaAI 0.12.2
 
 Live integration uses a separate ledger and merchant credentials; existing test-only
 purchase and subscription records cannot become real paid entitlement. Live sales
@@ -20,6 +20,14 @@ merchant Dashboard action, with provider-confirmed refund reconciliation.
    test capture, duplicate webhook, refresh, refund and access expiry. No real charge.
    Record successful merchant test results before setting RAZORPAY_TEST_FLOW_VERIFIED.
    Test recurring plans are optional. Do not use live keys in the test variables.
+   Temporary compatibility: if the canonical test API pair is absent, the
+   live-named API slots may contain a `rzp_test_` key and its test secret while
+   the actual payment mode is test and ENABLE_LIVE_CHECKOUT is false/unset.
+   The test webhook uses the canonical test secret if present, otherwise the
+   live-named webhook secret must be the TEST webhook secret. This cannot make
+   live credentials ready and never accepts a `rzp_live_` key as a test key.
+   Before enabling live mode, move the sandbox credentials to their canonical
+   test variables and replace all live-named values with distinct live ones.
 4. Configure Resend API key (or supported mail configuration), SMTP_FROM and
    APP_PUBLIC_URL. Verify email delivery to independent student accounts.
 5. Confirm production backup/restore under your free infrastructure arrangement.

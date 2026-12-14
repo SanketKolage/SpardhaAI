@@ -133,7 +133,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 ensure_schema()
-app=FastAPI(title='SpardhaAI API',version='0.12.1',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.12.2',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -486,9 +486,10 @@ def create_order(v:OrderInput,u:User=Depends(current_user),db:Session=Depends(db
     from .recurring import RecurringAgreement,CLOSED
     db.query(User).filter_by(id=u.id).with_for_update().one()
     if db.query(RecurringAgreement).filter(RecurringAgreement.user_id==u.id,RecurringAgreement.status.not_in(CLOSED)).first():raise HTTPException(409,'Cancel existing test recurring agreement first')
-    key=os.getenv('RAZORPAY_KEY_ID','');secret=os.getenv('RAZORPAY_KEY_SECRET','')
+    from .payment_config import test_credentials,is_test_key
+    key,secret,_=test_credentials()
     if not key or not secret:raise HTTPException(503,'Razorpay TEST keys not configured')
-    if not key.startswith('rzp_test_'):raise HTTPException(403,'Live payment keys prohibited')
+    if not is_test_key(key):raise HTTPException(403,'Live payment keys prohibited')
     payload={'amount':PRICES[v.plan],'currency':'INR','receipt':f'sp_{u.id}_{int(time.time())}','notes':{'uid':str(u.id),'plan':v.plan}}
     credentials=base64.b64encode((key+':'+secret).encode()).decode()
     req=HTTPRequest('https://api.razorpay.com/v1/orders',data=json.dumps(payload).encode(),headers={'Authorization':'Basic '+credentials,'Content-Type':'application/json'},method='POST')
@@ -504,8 +505,9 @@ class VerifyPayment(BaseModel):
     signature:str=Field(pattern=r'^[0-9a-f]{64}$')
 @app.post('/api/billing/verify')
 def verify_payment(v:VerifyPayment,u:User=Depends(current_user),db:Session=Depends(db_session)):
-    key=os.getenv('RAZORPAY_KEY_ID','');secret=os.getenv('RAZORPAY_KEY_SECRET','')
-    if not key.startswith('rzp_test_') or not secret:raise HTTPException(503,'Test payment is not configured')
+    from .payment_config import test_credentials,is_test_key
+    key,secret,_=test_credentials()
+    if not is_test_key(key) or not secret:raise HTTPException(503,'Test payment is not configured')
     order=db.query(PaymentOrder).filter_by(user_id=u.id,id=v.order_id).with_for_update().first()
     if not order:raise HTTPException(404,'Order not found for current user')
     wanted=hmac.new(secret.encode(),(v.order_id+'|'+v.payment_id).encode(),hashlib.sha256).hexdigest()
@@ -539,15 +541,16 @@ def grant_payment(db,order,payment_id):
 def billing_status(u:User=Depends(current_user),db:Session=Depends(db_session)):
     from .live_billing import mode,status,has_live_history
     if mode()=='live' or has_live_history(db,u.id):return status(db,u.id)
+    from .payment_config import test_checkout_configured
     s=db.query(Subscription).filter_by(user_id=u.id).first()
     active=bool(s and s.status=='active' and s.expires_at and s.expires_at>datetime.utcnow())
-    return {'plan':s.plan if active else 'free','active':active,'expires_at':s.expires_at.isoformat() if active else None,'mode':'test','checkout_available':bool(os.getenv('RAZORPAY_KEY_ID','').startswith('rzp_test_') and os.getenv('RAZORPAY_KEY_SECRET'))}
+    return {'plan':s.plan if active else 'free','active':active,'expires_at':s.expires_at.isoformat() if active else None,'mode':'test','checkout_available':test_checkout_configured()}
 @app.get('/api/health')
 def health(db:Session=Depends(db_session)):
     try:db.execute(text('SELECT 1'))
     except Exception:raise HTTPException(503,'Database unavailable')
     from .live_billing import mode,flag
-    return {'status':'ok','release':'0.12.1','payment_mode':'test_only' if mode()=='test' else 'live_mode_switch_on' if flag('ENABLE_LIVE_CHECKOUT') else 'live_checkout_paused'}
+    return {'status':'ok','release':'0.12.2','payment_mode':'test_only' if mode()=='test' else 'live_mode_switch_on' if flag('ENABLE_LIVE_CHECKOUT') else 'live_checkout_paused'}
 from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence, content_quality, live_billing
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')

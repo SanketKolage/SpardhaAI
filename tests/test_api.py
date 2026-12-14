@@ -266,13 +266,20 @@ def test_candidate_search_pagination_rejection_and_source_withdrawal(client):
     q=client.get('/api/questions?demo=true',headers=h).json()['questions'][0]
     assert client.patch(f"/api/admin/questions/{q['id']}/review",headers=adm).status_code==422
 
-def test_signed_test_webhook_capture_refund_and_duplicate(client,monkeypatch):
+@pytest.mark.parametrize('alias',[False,True])
+def test_signed_test_webhook_capture_refund_and_duplicate(client,monkeypatch,alias):
     from app import main,billing_ops
     import hmac,hashlib,io
-    monkeypatch.setenv('RAZORPAY_KEY_ID','rzp_test_fake')
-    monkeypatch.setenv('RAZORPAY_KEY_SECRET','test-secret')
-    monkeypatch.setenv('RAZORPAY_WEBHOOK_SECRET','webhook-secret')
+    prefix='RAZORPAY_LIVE_' if alias else 'RAZORPAY_'
+    for suffix in ('KEY_ID','KEY_SECRET','WEBHOOK_SECRET'):
+        for pfx in ('RAZORPAY_','RAZORPAY_LIVE_'):monkeypatch.delenv(pfx+suffix,raising=False)
+    monkeypatch.setenv('SPARDHAAI_PAYMENT_MODE','test')
+    monkeypatch.setenv('ENABLE_LIVE_CHECKOUT','false')
+    for suffix,value in {'KEY_ID':'rzp_test_fake','KEY_SECRET':'test-secret','WEBHOOK_SECRET':'webhook-secret'}.items():monkeypatch.setenv(prefix+suffix,value)
     h=reg(client,'payer@example.com');other=reg(client,'other@example.com')
+    assert client.get('/api/billing/status',headers=h).json()['checkout_available']
+    from app import live_billing
+    assert not live_billing.configured()
     monkeypatch.setattr(main,'urlopen',lambda r,timeout:io.BytesIO(b'{"id":"order_Example","amount":14900,"currency":"INR"}'))
     assert client.post('/api/billing/order',headers=h,json={'plan':'premium'}).status_code==200
     payment={'id':'pay_Example','order_id':'order_Example','status':'captured','amount':14900,'currency':'INR'}
@@ -335,7 +342,7 @@ def test_recurring_test_subscription_renewal_and_cancellation(client,monkeypatch
 
 def test_health_security_headers_and_body_limit(client):
     health=client.get('/api/health')
-    assert health.status_code==200 and health.json()['release']=='0.12.1'
+    assert health.status_code==200 and health.json()['release']=='0.12.2'
     assert health.headers['x-content-type-options']=='nosniff'
     assert health.headers['cache-control']=='no-store'
     assert client.post('/api/auth/register',content=b'x'*8_000_001,headers={'content-type':'application/json'}).status_code==413

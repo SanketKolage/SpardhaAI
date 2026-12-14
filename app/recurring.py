@@ -7,6 +7,7 @@ from sqlalchemy import Column,String,Integer,DateTime,ForeignKey
 from .main import ensure_schema
 from .main import app,Base,engine,db_session,current_user,User,Subscription,PRICES,OrderInput
 from .billing_ops import test_keys,fetch_payment
+from .payment_config import test_checkout_configured
 
 class RecurringAgreement(Base):
     __tablename__='recurring_agreements'
@@ -29,7 +30,7 @@ CLOSED=('cancelled','completed','expired')
 def configured(plan):
     from .live_billing import mode
     if mode()=='live':return False
-    return bool(os.getenv('RAZORPAY_KEY_ID','').startswith('rzp_test_') and os.getenv('RAZORPAY_KEY_SECRET') and os.getenv('RAZORPAY_WEBHOOK_SECRET') and re.fullmatch(r'plan_[A-Za-z0-9]+',os.getenv('RAZORPAY_'+plan.upper()+'_PLAN_ID','')))
+    return bool(test_checkout_configured(require_webhook=True) and re.fullmatch(r'plan_[A-Za-z0-9]+',os.getenv('RAZORPAY_'+plan.upper()+'_PLAN_ID','')))
 
 def request_provider(path,payload=None):
     key,secret=test_keys()
