@@ -1095,3 +1095,42 @@ def test_email_provider_brevo_http_payload_and_fail_closed(client,monkeypatch):
     assert not accounts.mail_ready()
     monkeypatch.setenv('APP_PUBLIC_URL','https://[invalid')
     assert not accounts.mail_ready()
+
+def test_offline_review_batch_preview_atomicity_permissions_and_replay(client):
+    from app.pyq_packet import CATALOG_VERSION,item_key
+    from app.main import Audit
+    adm=reg(client,'admin@example.com');student=reg(client,'offline-review@example.test')
+    a=synthetic_bank_packet(number=12);b=synthetic_bank_packet(number=13)
+    fig=synthetic_bank_packet(number=14,diagram=True)
+    mirror=synthetic_bank_packet(number=15,mirror=True)
+    records=[a,b,fig,mirror]
+    assert client.post('/api/admin/review-bank/catalog',json=bank_catalog_payload(records),headers=adm).status_code==200
+    assert client.post('/api/admin/review-bank/stage',json={'catalog_version':CATALOG_VERSION,'records':records},headers=adm).status_code==200
+    def decision(x,**kw):return {'item_key':item_key(x),**bank_approval(x,**kw)}
+    def payload(rows,confirm=False):return {'catalog_version':CATALOG_VERSION,'records':rows,'confirm_publication':confirm}
+    path='/api/admin/review-bank/approve-batch'
+    good=[decision(a),decision(b)]
+    assert client.post(path,json=payload(good,True),headers=student).status_code==403
+    preview=client.post(path,json=payload(good),headers=adm)
+    assert preview.status_code==200,preview.text
+    assert preview.json()['eligible']==2 and preview.json()['preview'] and preview.json()['published']==0
+    assert client.get('/api/questions',headers=student).json()['questions']==[]
+    for other in [decision(b,checked_paper=False),decision(fig),decision(mirror,official_key_reference='https://mpsc.gov.in/key'),decision(b,digest='0'*64)]:
+        resp=client.post(path,json=payload([decision(a),other],True),headers=adm)
+        assert resp.status_code in (409,422),resp.text
+        assert client.get('/api/questions',headers=student).json()['questions']==[]
+    assert client.post(path,json=payload([decision(a),decision(a)],True),headers=adm).status_code==422
+    assert client.post(path,json=payload([decision(a,checked_paper='true')],True),headers=adm).status_code==422
+    result=client.post(path,json=payload(good,True),headers=adm)
+    assert result.status_code==200,result.text
+    assert result.json()['published']==2
+    assert len(client.get('/api/questions',headers=student).json()['questions'])==2
+    repeat=client.post(path,json=payload(good,True),headers=adm)
+    assert repeat.json()['published']==0 and repeat.json()['already_published']==2
+    with SessionLocal() as db:
+        approvals=db.query(Audit).filter_by(action='approve_source_bound_question').all()
+        assert len(approvals)==2 and all(json.loads(x.details)['method']=='offline_individual_attestation' for x in approvals)
+    qid=next(x['question_id'] for x in result.json()['records'] if x['item_key']==item_key(a))
+    assert client.patch(f'/api/admin/questions/{qid}/unpublish',headers=adm).status_code==200
+    assert client.post(path,json=payload(good,True),headers=adm).status_code==409
+    assert len(client.get('/api/questions',headers=student).json()['questions'])==1

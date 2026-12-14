@@ -9,7 +9,7 @@ from datetime import datetime
 from urllib.parse import urlsplit
 from collections import Counter
 from fastapi import Depends,HTTPException
-from pydantic import BaseModel,Field
+from pydantic import BaseModel,Field,StrictBool,ConfigDict
 from sqlalchemy import Column,DateTime,ForeignKey,Integer,String,Text
 from sqlalchemy.exc import IntegrityError
 from .main import ensure_schema
@@ -176,8 +176,22 @@ def bank_detail(key:str,u=Depends(admin),db=Depends(db_session)):
     if not e:raise HTTPException(404,'Review packet not staged')
     return view(e,db.get(Question,e.question_id),True)
 
-@app.post('/api/admin/review-bank/{key}/approve')
-def approve_bank(key:str,v:OwnerApproval,u=Depends(admin),db=Depends(db_session)):
+class BatchApprovalItem(OwnerApproval):
+    model_config=ConfigDict(extra='forbid')
+    item_key:str=Field(pattern=r'^20[0-9]{2}:A:(?:[1-9]|[1-9][0-9]|100)$')
+    checked_paper:StrictBool
+    checked_options_and_text:StrictBool
+    checked_final_key:StrictBool
+    checked_content_rights:StrictBool
+    checked_diagram:StrictBool=False
+
+class BatchApproval(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    catalog_version:str
+    records:list[BatchApprovalItem]=Field(min_length=1,max_length=25)
+    confirm_publication:StrictBool=False
+
+def validate_approval(db,key,v,catalog,batch=False):
     e=db.query(ReviewBankEntry).filter_by(item_key=key).with_for_update().first()
     if not e:raise HTTPException(404,'Review packet not staged')
     q=db.query(Question).filter_by(id=e.question_id).with_for_update().one()
@@ -193,12 +207,44 @@ def approve_bank(key:str,v:OwnerApproval,u=Depends(admin),db=Depends(db_session)
     if q.media:
         p['diagram']={'sha256':q.media.sha256,'alt_en':q.media.alt_en,'alt_mr':q.media.alt_mr,'png_b64':q.media.png_b64}
     try:
-        if validate_catalog_record(p,load_catalog(db))!=key:raise ValueError('Wrong item')
+        if validate_catalog_record(p,catalog)!=key:raise ValueError('Wrong item')
     except (ValueError,TypeError,KeyError) as err:raise HTTPException(409,'Persisted review packet no longer matches its source catalog')
+    if batch and (e.evidence_status!=DIRECT or q.media is not None):
+        raise HTTPException(422,'Batch review accepts only publisher-viewer text questions; review other records individually')
+    if batch and not q.reviewed and e.approved_at:
+        raise HTTPException(409,'Withdrawn question requires fresh individual review')
+    return e,q,p
+
+def publish_approval(db,u,v,e,q,p,method):
     if q.reviewed:return {'question_id':q.id,'reviewed':True,'already_published':True}
     q.reviewed=True;e.approved_by=u.id;e.approved_at=datetime.utcnow();e.owner_key_reference=v.official_key_reference or p['evidence_url']
-    db.add(Audit(actor_id=u.id,action='approve_source_bound_question',details=json.dumps({'item_key':key,'digest':e.digest,'key_reference':e.owner_key_reference,'owner_attested':True})))
-    db.commit();return {'question_id':q.id,'reviewed':True,'already_published':False}
+    db.add(Audit(actor_id=u.id,action='approve_source_bound_question',details=json.dumps({'item_key':e.item_key,'digest':e.digest,'key_reference':e.owner_key_reference,'owner_attested':True,'method':method})))
+    return {'question_id':q.id,'reviewed':True,'already_published':False}
+
+@app.post('/api/admin/review-bank/{key}/approve')
+def approve_bank(key:str,v:OwnerApproval,u=Depends(admin),db=Depends(db_session)):
+    e,q,p=validate_approval(db,key,v,load_catalog(db))
+    result=publish_approval(db,u,v,e,q,p,'individual')
+    db.commit();return result
+
+@app.post('/api/admin/review-bank/approve-batch')
+def batch_approve(v:BatchApproval,u=Depends(admin),db=Depends(db_session)):
+    """Preview or publish exactly the individually attested records; atomic per batch."""
+    if v.catalog_version!=CATALOG_VERSION:raise HTTPException(422,'Wrong review catalog version')
+    if len({r.item_key for r in v.records})!=len(v.records):raise HTTPException(422,'Duplicate review decision')
+    catalog=load_catalog(db);prepared=[]
+    # Stable lock order prevents deadlock between overlapping requests.
+    for r in sorted(v.records,key=lambda r:r.item_key):
+        try:e,q,p=validate_approval(db,r.item_key,r,catalog,batch=True)
+        except HTTPException as exc:raise HTTPException(exc.status_code,f'{r.item_key}: {exc.detail}')
+        prepared.append((r,e,q,p))
+    items=[{'item_key':e.item_key,'question_id':q.id,'digest':e.digest,'already_published':bool(q.reviewed)} for _,e,q,_ in prepared]
+    pending=sum(not x['already_published'] for x in items)
+    if not v.confirm_publication:
+        return {'preview':True,'records':items,'eligible':pending,'already_published':len(items)-pending,'published':0}
+    for r,e,q,p in prepared:publish_approval(db,u,r,e,q,p,'offline_individual_attestation')
+    db.commit()
+    return {'preview':False,'records':items,'eligible':pending,'already_published':len(items)-pending,'published':pending}
 
 @app.get('/api/admin/launch-readiness')
 def readiness(u=Depends(admin),db=Depends(db_session)):
