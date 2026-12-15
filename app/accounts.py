@@ -1,6 +1,7 @@
 """Account recovery, verification and revocable session lifecycle. Secrets never returned."""
 import os, smtplib, ssl, hashlib, hmac, secrets, json, re
 from urllib.request import Request,urlopen
+from urllib.error import HTTPError, URLError
 from email.message import EmailMessage
 from email.utils import parseaddr
 from datetime import datetime, timedelta, timezone
@@ -47,6 +48,40 @@ def mail_ready():
                     url.scheme=='https' and url.netloc and not url.username and not url.password and not url.query and not url.fragment)
     except (ValueError,TypeError):return False
 
+_mail_diagnostic = {'category':'not_attempted_since_restart','http_status':None,'provider':None,'time':None}
+
+def mail_diagnostic():
+    # Process-local, aggregate only; never return a recipient, challenge, key or provider error body.
+    return dict(_mail_diagnostic)
+
+def record_mail_diagnostic(category, status=None):
+    global _mail_diagnostic
+    _mail_diagnostic = {'category':category,'http_status':status,'provider':mail_provider(),
+                        'time':datetime.now(timezone.utc).isoformat()}
+    print('Account mail diagnostic: '+json.dumps(_mail_diagnostic),flush=True)
+
+def classify_mail_error(exc):
+    if isinstance(exc, HTTPError):
+        status=exc.code
+        # Inspect a bounded provider error privately and map it to fixed categories.
+        # The error text is never returned or logged, even if it contains private data.
+        try:
+            body=exc.read(4096).decode('utf-8','replace').lower()
+        except Exception:
+            body=''
+        if status in (400,401,403) and ('ip address' in body or 'ip-address' in body) and any(x in body for x in ('authoriz','allowlist','whitelist','blocked','unknown')):
+            return 'provider_ip_rejected',status
+        if status in (400,403) and ('sender' in body or 'domain' in body):
+            return 'sender_or_domain_rejected',status
+        if status==401:return 'provider_authentication_rejected',status
+        if status==403:return 'provider_permission_rejected',status
+        if status==429:return 'provider_rate_limited',status
+        if status>=500:return 'provider_unavailable',status
+        if status==400:return 'provider_request_rejected',status
+        return 'provider_http_error',status
+    if isinstance(exc, (TimeoutError,URLError,ConnectionError)):return 'provider_network_error',None
+    return 'provider_or_application_error',None
+
 def reserve_mail_quota():
     # Independent transaction BEFORE holding the challenge/user write lock,
     # including SQLite, which cannot support two simultaneous writers.
@@ -82,8 +117,10 @@ def digest(value):return hashlib.sha256(value.encode()).hexdigest()
 
 def issue(db,u,purpose):
     try:
-        if not reserve_mail_quota():return 'unavailable'
-    except Exception:return 'unavailable'
+        if not reserve_mail_quota():
+            record_mail_diagnostic('application_daily_quota_or_configuration');return 'unavailable'
+    except Exception:
+        record_mail_diagnostic('application_quota_database_error');return 'unavailable'
     now=datetime.utcnow()
     # User lock serializes challenge generation even across workers.
     db.query(User).filter_by(id=u.id).with_for_update().one()
@@ -93,12 +130,12 @@ def issue(db,u,purpose):
     code=secrets.token_urlsafe(40)
     db.add(Challenge(digest=digest(code),user_id=u.id,purpose=purpose,expires_at=now+timedelta(minutes=30)))
     try:send_mail(u.email,purpose,code)
-    except Exception:
+    except Exception as exc:
         db.rollback()
         # Never disclose address existence through a provider error.
-        print('Account mail delivery unavailable')
+        category,status=classify_mail_error(exc);record_mail_diagnostic(category,status)
         return 'unavailable'
-    db.commit();return 'queued'
+    db.commit();record_mail_diagnostic('provider_accepted');return 'queued'
 
 def consume(db,code,purpose):
     c=db.query(Challenge).filter_by(digest=digest(code),purpose=purpose).first()

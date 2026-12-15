@@ -1193,3 +1193,30 @@ def test_prepared_batch_owner_preview_and_atomic_publication(client):
     with SessionLocal() as db:
         assert db.query(CandidateApproval).count()==2
     assert client.post(path+'/publish-prepared',headers=adm,json=confirm).status_code==409
+
+def test_safe_email_diagnostics(client,monkeypatch):
+    from app import accounts
+    from urllib.error import HTTPError
+    from io import BytesIO
+    def error(status,body):
+        return HTTPError('https://api.brevo.com/v3/smtp/email',status,'failure',{},BytesIO(body))
+    assert accounts.classify_mail_error(error(401,b'{"message":"IP address not authorized 192.0.2.42"}'))==('provider_ip_rejected',401)
+    assert accounts.classify_mail_error(error(403,b'{"message":"sender not verified"}'))==('sender_or_domain_rejected',403)
+    assert accounts.classify_mail_error(error(401,b'{"message":"invalid key"}'))==('provider_authentication_rejected',401)
+    assert accounts.classify_mail_error(error(429,b'{}'))==('provider_rate_limited',429)
+    student=reg(client,'mail-diagnostic-student@example.com')
+    owner=reg(client,'admin@example.com')
+    monkeypatch.setenv('APP_PUBLIC_URL','https://study.example.com')
+    monkeypatch.setenv('MAIL_PROVIDER','brevo')
+    monkeypatch.setenv('BREVO_API_KEY','synthetic-private-key')
+    monkeypatch.setenv('SMTP_FROM','sender@example.com')
+    def fail(*args):
+        raise error(401,b'{"message":"IP address not authorized: synthetic-private-key, mail-diagnostic-student@example.com"}')
+    monkeypatch.setattr(accounts,'send_mail',fail)
+    monkeypatch.setattr(accounts,'reserve_mail_quota',lambda:True)
+    result=client.post('/api/auth/email/request',headers=student)
+    assert result.status_code==503 and result.json()['detail']=='Email delivery temporarily unavailable. Try again later.'
+    assert client.get('/api/admin/operations',headers=student).status_code==403
+    diag=client.get('/api/admin/operations',headers=owner).json()['mail_diagnostic']
+    assert diag['category']=='provider_ip_rejected' and diag['http_status']==401
+    assert 'synthetic-private-key' not in json.dumps(diag) and 'mail-diagnostic-student' not in json.dumps(diag)
