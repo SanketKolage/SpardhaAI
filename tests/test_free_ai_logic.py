@@ -24,6 +24,7 @@ class FreeAITests(unittest.TestCase):
     def test_citations_and_exact_quote(self):
         good={'answer':'Godavari flows through Maharashtra. [7]','evidence':[{'id':'7','quote':'Godavari flows through Maharashtra.'}]}
         self.assertTrue(f.validate(json.dumps(good),self.ev))
+        self.assertTrue(f.validate('```json\n'+json.dumps(good)+'\n```',self.ev))
         for bad in [
             {'answer':'Claim [999]','evidence':good['evidence']},
             {'answer':good['answer'],'evidence':[{'id':'7','quote':'Fabricated supporting evidence'}]},
