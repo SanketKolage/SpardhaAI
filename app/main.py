@@ -133,7 +133,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 ensure_schema()
-app=FastAPI(title='SpardhaAI API',version='0.14.11',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.14.12',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -558,7 +558,17 @@ def health(db:Session=Depends(db_session)):
     except Exception:raise HTTPException(503,'Database unavailable')
     from .live_billing import mode,flag
     return {'status':'ok','release':app.version,'payment_mode':'test_only' if mode()=='test' else 'live_mode_switch_on' if flag('ENABLE_LIVE_CHECKOUT') else 'live_checkout_paused'}
-from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence, content_quality, live_billing, daily_challenge, coach
+from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence, content_quality, live_billing, daily_challenge, coach, engagement
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')
 def index():return FileResponse(ROOT/'static'/'index.html')
+
+@app.get('/sw.js', include_in_schema=False)
+def service_worker():
+    return FileResponse(ROOT/'static'/'sw.js', media_type='application/javascript',
+                        headers={'Cache-Control':'no-cache','Service-Worker-Allowed':'/'})
+
+@app.get('/manifest.webmanifest', include_in_schema=False)
+def web_manifest():
+    return FileResponse(ROOT/'static'/'manifest.webmanifest', media_type='application/manifest+json',
+                        headers={'Cache-Control':'no-cache'})

@@ -1328,3 +1328,52 @@ def test_read_only_live_credentials_probe_and_rotation(client,monkeypatch):
     monkeypatch.setenv('RAZORPAY_LIVE_WEBHOOK_SECRET','test-webhook')
     assert not client.get('/api/admin/billing/readiness',headers=owner).json()['checks']['test_credentials_separated']
     assert client.get('/api/billing/status',headers=student).json()['mode']=='test'
+
+
+def test_study_home_real_attempts_isolation_and_cohort(client):
+    from app.main import Attempt
+    from datetime import datetime,timedelta
+    h=reg(client,'study-home@example.com')
+    other=reg(client,'other-home@example.com')
+    owner=reg(client,'admin@example.com')
+    assert client.get('/api/study/home').status_code==401
+    assert client.get('/api/admin/study-engagement',headers=h).status_code==403
+    with SessionLocal() as db:
+        u=db.query(User).filter_by(email='study-home@example.com').one()
+        u.created_at=datetime.utcnow()-timedelta(days=8)
+        q=db.query(Question).first()
+        q.reviewed=True;q.source='Verified study source'
+        q2=db.query(Question).filter(Question.id!=q.id).first()
+        uid,qid,qid2=u.id,q.id,q2.id
+        # Duplicate attempts on the same day count only once. Demo attempts do not count.
+        db.add_all([Attempt(user_id=uid,question_id=qid,selected=0,correct=True),
+                    Attempt(user_id=uid,question_id=qid,selected=0,correct=True),
+                    Attempt(user_id=uid,question_id=qid2,selected=0,correct=False),
+                    Attempt(user_id=uid,question_id=qid,selected=0,correct=True,created_at=u.created_at+timedelta(days=1))])
+        db.commit()
+    p=client.get('/api/study/home',headers=h).json()
+    assert p['today_distinct']==1 and p['xp']==10 and p['distinct_questions']==1
+    assert p['available']==1 and p['mode']=='rule_based'
+    assert client.get('/api/study/home',headers=other).json()['xp']==0
+    for k in ('user_id','email','correct_index','explanation_en','questions'):assert k not in p
+    a=client.get('/api/admin/study-engagement',headers=owner).json()
+    assert a['cohort_accounts']==2 and a['activated']==1 and a['retention']['1']=={'eligible':1,'returned':1}
+    assert 'study-home@example.com' not in json.dumps(a)
+    with SessionLocal() as db:
+        db.get(Question,qid).reviewed=False;db.commit()
+    assert client.get('/api/study/home',headers=h).json()['xp']==0
+
+
+def test_pwa_public_routes_and_no_private_cache(client):
+    r=client.get('/manifest.webmanifest')
+    assert r.status_code==200 and r.json()['start_url']=='/' and r.json()['display']=='standalone'
+    for icon in r.json()['icons']:assert client.get(icon['src']).status_code==200
+    sw=client.get('/sw.js')
+    assert sw.status_code==200 and sw.headers['service-worker-allowed']=='/'
+    assert 'no-cache' in sw.headers['cache-control']
+    assert "url.pathname.startsWith('/api/')" in sw.text
+    assert client.get('/static/offline.html').status_code==200
+    assert client.get('/static/offline.js').status_code==200
+    assert 'manifest.webmanifest' in client.get('/').text
+    assert 'manifest.webmanifest' in client.get('/daily').text
+    assert client.get('/api/study/home').headers['cache-control']=='no-store'
