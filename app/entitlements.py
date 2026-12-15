@@ -1,6 +1,6 @@
 """Single source of truth for zero-cost/test-mode subscription entitlements."""
 from datetime import datetime,timezone,timedelta
-from .main import Subscription
+from .main import Subscription,Audit
 
 # Defaults are explicit and server-enforced; no payment processing occurs here.
 # The free tier stays usable; the paid tiers offer longer sessions and more mocks.
@@ -21,3 +21,16 @@ def active_plan(db,user_id):
     if s and s.plan in LIMITS and s.status=='active' and s.expires_at and s.expires_at>datetime.utcnow():return s.plan
     return 'free'
 def limits_for(db,user_id):return dict(LIMITS[active_plan(db,user_id)])
+
+
+# Bounded operational testing for authenticated administrators. Student plan
+# limits and shared free-provider quotas are unchanged; no billing upgrade.
+ADMIN_TUTOR_TEST_LIMIT=30
+def tutor_limit(db,user):
+    limit=limits_for(db,user.id)['tutor_per_day']
+    return max(limit,ADMIN_TUTOR_TEST_LIMIT) if user.is_admin else limit
+
+def tutor_quota_status(db,user):
+    limit=tutor_limit(db,user)
+    used=db.query(Audit).filter(Audit.actor_id==user.id,Audit.action=='tutor_request',Audit.created_at>=day_start_utc()).count()
+    return {'limit':limit,'used':used,'remaining':max(0,limit-used),'reset_timezone':'Asia/Kolkata','admin_test_allowance':bool(user.is_admin)}

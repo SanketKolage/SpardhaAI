@@ -1248,3 +1248,41 @@ def test_ai_admin_probe_privacy_and_auth(client,monkeypatch):
     assert client.get('/api/admin/operations',headers=owner).json()['ai_diagnostics']['openrouter']['category']=='no_eligible_provider_or_privacy_route'
     free_ai.COOLDOWN.clear()
     free_ai.DIAGNOSTICS.clear()
+
+def test_tutor_format_instructions_bilingual_and_admin_quota(client,monkeypatch):
+    from app import free_ai,main,rate_limit
+    from urllib.error import HTTPError
+    from io import BytesIO
+    free_ai.CACHE.clear();free_ai.COOLDOWN.clear()
+    owner=reg(client,'admin@example.com')
+    student=reg(client,'quota-student@example.com')
+    excerpt='Article 280 establishes the Finance Commission. It advises the President on tax revenue sharing between the Union and States, financial grants to States, and measures to strengthen Panchayat and municipality finances.'
+    with SessionLocal() as db:
+        source=main.Source(title='Finance Commission',body=excerpt,reviewed=True,url='https://fincomindia.nic.in/constitutional-provisions')
+        db.add(source);db.commit();sid=source.id
+        for email in ('admin@example.com','quota-student@example.com'):
+            uid=db.query(User.id).filter_by(email=email).scalar()
+            db.add_all([main.Audit(actor_id=uid,action='tutor_request',details='') for _ in range(5)])
+        db.commit()
+    monkeypatch.setenv('ENABLE_FREE_AI','true')
+    monkeypatch.setenv('OPENROUTER_API_KEY','fake')
+    monkeypatch.delenv('GEMINI_FREE_PROJECT_CONFIRMED',raising=False)
+    calls=[]
+    def generation(provider,model,key,question,evidence,language):
+        assert provider=='openrouter' and model=='openrouter/free'
+        assert language=='mr' and evidence[0]['id']==sid
+        calls.append(provider)
+        return json.dumps({'answer':f'कलम 280 नुसार वित्त आयोग स्थापन होतो. [{sid}]','evidence':[{'id':str(sid),'quote':'Article 280 establishes the Finance Commission.'}]})
+    monkeypatch.setattr(free_ai,'request_generation',generation)
+    prompt={'question':'Explain the Finance Commission under Article 280 with an example in Marathi.','language':'en','allow_external':True}
+    assert client.get('/api/tutor/quota',headers=student).json()['remaining']==0
+    assert client.post('/api/tutor',headers=student,json=prompt).status_code==429
+    quota=client.get('/api/tutor/status',headers=owner).json()['tutor_quota']
+    assert quota['limit']==30 and quota['remaining']==25 and quota['admin_test_allowance']
+    assert client.post('/api/tutor',headers=owner,json=prompt).json()['mode']=='free_openrouter'
+    assert calls==['openrouter']
+    assert client.get('/api/tutor/quota',headers=owner).json()['remaining']==24
+    assert client.get('/api/tutor/quota').status_code==401
+    assert client.post('/api/tutor',headers=owner,json={'question':'Finance Commission Article 281'}).json()['mode']=='no_verified_sources'
+    assert calls==['openrouter']
+    free_ai.CACHE.clear();free_ai.COOLDOWN.clear()

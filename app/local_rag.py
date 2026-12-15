@@ -14,12 +14,16 @@ import unicodedata
 import zlib
 
 DIGITS=str.maketrans('०१२३४५६७८९','0123456789')
-STOP=set('a an the and or of in on to for from is are was were be by as with at it this that what which who when where why how about explain describe tell me give please question answer correct option options following find select state meaning आहे आहेत होता होती होते हा ही हे या त्या काय कोण कोणता कोणती कोणते कोणत्या कुठे कधी कसा कशी कसे का सांगा स्पष्ट करा माहिती द्या म्हणजे प्रश्न उत्तर योग्य पर्याय खालील पैकी कोणत्या विषयी बद्दल मध्ये च्या ला चे ची व आणि किंवा एक'.split())
+STOP=set('a an the and or of in on to for from under is are was were be by as with at it this that what which who when where why how about explain describe tell me give please question answer correct option options following find select state meaning आहे आहेत होता होती होते हा ही हे या त्या काय कोण कोणता कोणती कोणते कोणत्या कुठे कधी कसा कशी कसे का सांगा स्पष्ट करा माहिती द्या म्हणजे प्रश्न उत्तर योग्य पर्याय खालील पैकी कोणत्या विषयी बद्दल मध्ये च्या ला चे ची व आणि किंवा एक'.split())
 # Only aliases, not factual content or purported translations of answers.
 ALIASES=[
  ('godavari','गोदावरी'),('river','नदी'),('maharashtra','महाराष्ट्र'),
  ('constitution','संविधान','राज्यघटना'),('article','कलम','अनुच्छेद'),
  ('fundamental rights','मूलभूत अधिकार','मूलभूत हक्क'),
+ ('finance commission','वित्त आयोग','वित्त आयोगाचे','वित्त आयोगाची','वित्त आयोगाच्या','वित्त आयोगाला','वित्त आयोगाबद्दल'),
+ ('tax revenue','कर महसूल'),('revenue sharing','महसूल वाटप','महसुलाचे वाटप'),
+ ('financial grants','आर्थिक अनुदान'),('municipality','नगरपालिका','नगरपालिकांचे'),
+ ('union','केंद्र','केंद्र सरकार'),('states','राज्ये','राज्यांना','राज्यांचे'),
  ('parliament','संसद'),('lok sabha','लोकसभा'),('rajya sabha','राज्यसभा'),
  ('governor','राज्यपाल'),('president','राष्ट्रपती'),
  ('panchayat','पंचायत'),('pune','पुणे'),('mumbai','मुंबई'),
@@ -59,8 +63,27 @@ def canonical(text):
 # dictionary of invented spellings or claims.
 ALIAS_TOKENS=[tuple(tuple(words(a,False)) for a in group) for group in ALIASES]
 
+# Output-format instructions do not describe the study subject. Strip only
+# explicit boundary phrases, not bare language words such as "Marathi grammar".
+FORMAT_SUFFIX=re.compile(r'(?:\s+)(?:in (?:marathi|english)|with (?:an? |one )?examples?|मराठीत|इंग्रजीत|उदाहरणासह|उदाहरणासहित)\s*$',re.I)
+LANG_SUFFIX=re.compile(r'(?:\s+)(in marathi|in english|मराठीत|इंग्रजीत)\s*$',re.I)
+def study_query(text):
+    clean=normalize(text).strip().rstrip('?!।. ').strip()
+    requested=None
+    while clean:
+        lang=LANG_SUFFIX.search(clean)
+        if lang and requested is None:
+            requested='mr' if lang.group(1) in ('in marathi','मराठीत') else 'en'
+        match=FORMAT_SUFFIX.search(clean)
+        if not match:break
+        clean=clean[:match.start()].rstrip(' ,;:-')
+    return clean,requested
+
+def requested_language(text,default):
+    return study_query(text)[1] or default
+
 def query_groups(text):
-    ts=words(text)
+    ts=words(study_query(text)[0])
     result=[];i=0
     while i<len(ts):
         matches=[]
@@ -170,6 +193,7 @@ def rank(query,docs,limit=4):
     # concepts (all for 1–2), with one lexical or conservatively fuzzy match.
     # This intentionally refuses some plausible paraphrases.
     required=math.ceil(len(groups)*2/3)
+    numeric_groups={i for i,g in enumerate(groups) if len(g)==1 and len(g[0])==1 and g[0][0].isdigit()}
     candidates=[];freq=Counter();total=0;length_sum=0
     for doc in docs:
         exact=exact_question(query,doc)
@@ -183,7 +207,7 @@ def rank(query,docs,limit=4):
             for i,h in enumerate(hits):
                 if h:freq[i]+=1
             covered=sum(h or group_hit(g,terms,True) for h,g in zip(hits,groups))
-            if not exact and covered<required:continue
+            if not exact and (covered<required or any(not hits[i] for i in numeric_groups)):continue
             sim=cosine(qv,features(txt)[1])
             if not exact and not any(hits) and sim<.27:continue
             candidates.append((doc,p,c,sum(c.values()),covered/len(groups),sim,exact))
