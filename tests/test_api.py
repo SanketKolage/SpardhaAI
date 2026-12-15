@@ -1272,17 +1272,21 @@ def test_tutor_format_instructions_bilingual_and_admin_quota(client,monkeypatch)
         assert provider=='openrouter' and model=='openrouter/free'
         assert language=='mr' and evidence[0]['id']==sid
         calls.append(provider)
-        return json.dumps({'answer':f'कलम 280 नुसार वित्त आयोग स्थापन होतो. [{sid}]','evidence':[{'id':str(sid),'quote':'Article 280 establishes the Finance Commission.'}]})
+        if len(calls)==1:return 'invalid json from model'
+        mr_id=str(sid).translate(str.maketrans('0123456789','०१२३४५६७८९'))
+        return json.dumps({'answer':f'कलम २८० नुसार वित्त आयोग स्थापन होतो. [{mr_id}]','evidence':[{'id':mr_id,'span':'१'}]})
     monkeypatch.setattr(free_ai,'request_generation',generation)
     prompt={'question':'Explain the Finance Commission under Article 280 with an example in Marathi.','language':'en','allow_external':True}
     assert client.get('/api/tutor/quota',headers=student).json()['remaining']==0
     assert client.post('/api/tutor',headers=student,json=prompt).status_code==429
     quota=client.get('/api/tutor/status',headers=owner).json()['tutor_quota']
     assert quota['limit']==30 and quota['remaining']==25 and quota['admin_test_allowance']
-    assert client.post('/api/tutor',headers=owner,json=prompt).json()['mode']=='free_openrouter'
-    assert calls==['openrouter']
+    result=client.post('/api/tutor',headers=owner,json=prompt).json()
+    assert result['mode']=='free_openrouter'
+    assert result['citations'][0]['supporting_quotes']==['Article 280 establishes the Finance Commission.']
+    assert calls==['openrouter','openrouter']
     assert client.get('/api/tutor/quota',headers=owner).json()['remaining']==24
     assert client.get('/api/tutor/quota').status_code==401
     assert client.post('/api/tutor',headers=owner,json={'question':'Finance Commission Article 281'}).json()['mode']=='no_verified_sources'
-    assert calls==['openrouter']
+    assert calls==['openrouter','openrouter']
     free_ai.CACHE.clear();free_ai.COOLDOWN.clear()
