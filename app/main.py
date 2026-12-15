@@ -133,7 +133,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 ensure_schema()
-app=FastAPI(title='SpardhaAI API',version='0.14.8',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.14.9',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -382,32 +382,32 @@ class TutorPrompt(BaseModel): question:str=Field(min_length=3,max_length=1000);l
 def tutor(v:TutorPrompt,u:User=Depends(current_user),db:Session=Depends(db_session)):
     if v.language not in ('en','mr'):raise HTTPException(422,'Unsupported language')
     db.query(User).filter_by(id=u.id).with_for_update().one()
-    from .entitlements import limits_for,day_start_utc
-    quota=limits_for(db,u.id)['tutor_per_day']
-    if db.query(Audit).filter(Audit.actor_id==u.id,Audit.action=='tutor_request',Audit.created_at>=day_start_utc()).count()>=quota:raise HTTPException(429,'Daily tutor quota reached (resets at midnight IST)')
+    from .entitlements import tutor_quota_status
+    if tutor_quota_status(db,u)['remaining']<=0:raise HTTPException(429,'Daily tutor quota reached (resets at midnight IST)')
     db.add(Audit(actor_id=u.id,action='tutor_request',details=''));db.commit()
     from .rag import retrieve_hits,remote_allowed
-    from .local_rag import local_answer,citation
+    from .local_rag import local_answer,citation,requested_language
+    language=requested_language(v.question,v.language)
     hits=retrieve_hits(v.question,db)
-    fallback=local_answer(v.question,hits,v.language)
+    fallback=local_answer(v.question,hits,language)
     # Never override a reviewed exact match or conflicting official records.
     # Independently compute only explicitly supported mathematical prompts.
     if fallback['mode'] not in ('local_exact_question','conflicting_sources'):
         from .local_math import local_calculation
-        computed=local_calculation(v.question,v.language)
+        computed=local_calculation(v.question,language)
         if computed is not None:return computed
     # Live data is retrieved only for a missing/related MCQ, never over a
     # reviewed exact key, conflict, or independently calculated answer.
     if v.live_lookup and (fallback['mode']=='no_verified_sources' or
             (fallback['mode']=='local_source_excerpt' and hits and hits[0].doc.kind=='question')):
         from .intelligence import live_answer
-        response=live_answer(v.question,v.language,db)
+        response=live_answer(v.question,language,db)
         if response is not None:return response
         if fallback['mode']=='no_verified_sources':
-            fallback['answer'] += (' अधिकृत ऑनलाइन स्रोतांमध्येही संबंधित संदर्भ उपलब्ध नाही.' if v.language=='mr' else ' No matching available official online reference was found.')
+            fallback['answer'] += (' अधिकृत ऑनलाइन स्रोतांमध्येही संबंधित संदर्भ उपलब्ध नाही.' if language=='mr' else ' No matching available official online reference was found.')
     from .free_ai import enabled as free_enabled,answer_or_local
     if free_enabled():
-        return answer_or_local(u.id,v.question,v.language,hits,fallback,v.allow_external)
+        return answer_or_local(u.id,v.question,language,hits,fallback,v.allow_external)
     # The zero-cost default never calls any external AI even if old keys exist.
     # Exact key answers and source conflicts are handled locally in all modes.
     if not hits or not remote_allowed() or fallback['mode']!='local_source_excerpt':return fallback
@@ -417,7 +417,7 @@ def tutor(v:TutorPrompt,u:User=Depends(current_user),db:Session=Depends(db_sessi
     for provider,model,key in providers:
         if not key:continue
         try:
-            answer=external_answer(provider,model,key,v.question,context,v.language)
+            answer=external_answer(provider,model,key,v.question,context,language)
             if not isinstance(answer,str) or not 1<=len(answer)<=4000:continue
             ids=set(re.findall(r'\[(q?\d+)\]',answer))
             known={str(c['id']) for c in citations}

@@ -81,11 +81,17 @@ def retrieve_hits(query,db):
     exact=[h for h in hits if h.exact_question]
     return exact if exact else hits[:4]
 
+@app.get('/api/tutor/quota')
+def tutor_quota(u=Depends(current_user),db=Depends(db_session)):
+    from .entitlements import tutor_quota_status
+    return tutor_quota_status(db,u)
+
 @app.get('/api/tutor/status')
 def tutor_status(u=Depends(current_user),db=Depends(db_session)):
     from .free_ai import status as free_status
+    from .entitlements import tutor_quota_status
     eligible=sum(1 for _ in reviewed_docs(db))
-    return {**free_status(),'mode':'local_hybrid','retrieval':'bm25_sparse_char_cosine_rrf','eligible_reviewed_documents':eligible,
+    return {**free_status(),'tutor_quota':tutor_quota_status(db,u),'mode':'local_hybrid','retrieval':'bm25_sparse_char_cosine_rrf','eligible_reviewed_documents':eligible,
             'external_generation_enabled':remote_allowed() and bool(os.getenv('GEMINI_API_KEY') or os.getenv('OPENAI_API_KEY')),
             'external_embeddings_enabled':enabled(),'generative_model_in_local_mode':False,'local_calculation_enabled':True,'live_official_lookup_enabled':True,'live_source_scope':'allowlisted official websites and timestamped feeds'}
 
