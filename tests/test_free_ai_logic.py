@@ -54,6 +54,36 @@ class FreeAITests(unittest.TestCase):
             self.assertEqual(f.validate_with_reason(json.dumps(bad),ev),(None,reason))
         self.assertEqual(f.validate_with_reason('not json',ev),(None,'invalid_json'))
         self.assertEqual(f.validate_with_reason(json.dumps({'answer':'No citations','evidence':[{'id':12,'span':1},{'id':13,'span':1}]}),ev+[{'id':13,'excerpt':'Another actual source sentence.'}]),(None,'answer_citations_missing'))
+    def test_provider_order_and_fallback_before_retry(self):
+        env={'ENABLE_FREE_AI':'true','OPENROUTER_API_KEY':'one','GEMINI_API_KEY':'two','GEMINI_FREE_PROJECT_CONFIRMED':'true'}
+        with patch.dict(os.environ,env,clear=True):
+            providers=f.providers()
+            self.assertEqual([p[0] for p in providers],['openrouter','gemini'])
+            os.environ['FREE_AI_PRIMARY']='gemini'
+            self.assertEqual([p[0] for p in f.providers()],['gemini','openrouter'])
+        good=('Verified [7]',self.ev)
+        for failure in ['application_provider_quota','provider_rate_limited','provider_authentication_rejected','provider_network_or_timeout','provider_cooldown','response_failed_citation_validation','structured_format_unavailable']:
+            failed={'category':failure,'validation_reason':'invalid_json' if failure=='response_failed_citation_validation' else None}
+            with patch.object(f,'attempt_generation',side_effect=[(None,failed),(good,{'category':'validated_generation'})]) as attempt:
+                parsed,selected,trace=f.routed_generation(providers,'Question',self.ev,'en')
+                self.assertEqual((parsed,selected),(good,'gemini'))
+                self.assertEqual([x['provider'] for x in trace],['openrouter','gemini'])
+                self.assertEqual(attempt.call_count,2)
+                self.assertNotIn('one',json.dumps(trace))
+        with patch.object(f,'attempt_generation',side_effect=[(None,{'category':'response_failed_citation_validation','validation_reason':'invalid_json'}),(None,{'category':'application_provider_quota'}),(good,{'category':'validated_generation'})]) as attempt:
+            parsed,selected,trace=f.routed_generation(providers,'Question',self.ev,'en')
+            self.assertEqual(selected,'openrouter')
+            self.assertEqual(len(trace),3)
+            self.assertEqual(attempt.call_count,3)
+        with patch.object(f,'attempt_generation',side_effect=[(None,{'category':'provider_rate_limited'}),(None,{'category':'application_provider_quota'})]) as attempt:
+            parsed,selected,trace=f.routed_generation(providers,'Question',self.ev,'en')
+            self.assertIsNone(parsed)
+            self.assertEqual(attempt.call_count,2)
+    def test_retry_after_respected(self):
+        from urllib.error import HTTPError
+        err=HTTPError('https://openrouter.ai',429,'rate limited',{'Retry-After':'600'},None)
+        self.assertEqual(f.cooldown_seconds(err,'provider_rate_limited'),601)
+        self.assertEqual(f.cooldown_seconds(err,'provider_authentication_rejected'),900)
     def test_public_source_guard(self):
         self.assertTrue(f.public_url('https://mpsc.gov.in/notice'))
         for url in ['http://mpsc.gov.in','https://gov.in.example.org','https://user:secret@mpsc.gov.in','https://mpsc.gov.in:8080','file:///tmp/a']:

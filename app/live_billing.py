@@ -6,7 +6,7 @@ Provider calls happen only from server; test tables/credentials are never used.
 import hashlib,hmac,json,os,re,secrets
 from datetime import datetime,timedelta
 from base64 import b64encode
-from urllib.request import Request,urlopen
+from urllib.request import Request,build_opener,HTTPRedirectHandler
 from fastapi import Depends,HTTPException,Header,Request as WebRequest
 from fastapi.responses import HTMLResponse
 from sqlalchemy import Column,String,Integer,DateTime,ForeignKey
@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel,Field
 from html import escape
-from .main import app,Base,engine,db_session,current_user,admin,User,Question,PRICES,VerifyPayment,ensure_schema
+from .main import app,Base,engine,db_session,current_user,admin,User,Question,PRICES,VerifyPayment,ensure_schema,Audit,SECRET_KEY
 
 POLICY_VERSION='2026-12-14-v2'
 ORDER_ID=re.compile(r'^order_[A-Za-z0-9]{1,120}$')
@@ -49,6 +49,25 @@ def flag(name):return os.getenv(name,'').strip().lower()=='true'
 def mode():return 'live' if os.getenv('SPARDHAAI_PAYMENT_MODE','test').strip().lower()=='live' else 'test'
 def configured():
     return bool(re.fullmatch(r'rzp_live_[A-Za-z0-9]+',os.getenv('RAZORPAY_LIVE_KEY_ID','')) and os.getenv('RAZORPAY_LIVE_KEY_SECRET') and os.getenv('RAZORPAY_LIVE_WEBHOOK_SECRET'))
+def test_credentials_separate():
+    from .payment_config import is_test_key
+    key=os.getenv('RAZORPAY_KEY_ID','');secret=os.getenv('RAZORPAY_KEY_SECRET','');webhook=os.getenv('RAZORPAY_WEBHOOK_SECRET','')
+    return bool(is_test_key(key) and secret and webhook and
+        secret!=os.getenv('RAZORPAY_LIVE_KEY_SECRET','') and webhook!=os.getenv('RAZORPAY_LIVE_WEBHOOK_SECRET',''))
+
+def probe_fingerprint():
+    if not configured():return None
+    values=[os.getenv(k,'') for k in ('RAZORPAY_LIVE_KEY_ID','RAZORPAY_LIVE_KEY_SECRET','RAZORPAY_LIVE_WEBHOOK_SECRET')]
+    return hmac.new(SECRET_KEY.encode(),('live_credential_probe\0'+json.dumps(values)).encode(),hashlib.sha256).hexdigest()
+
+def live_probe_status(db):
+    fingerprint=probe_fingerprint()
+    if not fingerprint:return {'verified':False,'category':'credentials_not_configured','checked_at':None}
+    row=db.query(Audit).filter(Audit.action=='live_credential_probe',Audit.details.startswith(fingerprint+':')).order_by(Audit.id.desc()).first()
+    if not row:return {'verified':False,'category':'not_checked_for_current_credentials','checked_at':None}
+    category=row.details.rsplit(':',1)[-1]
+    return {'verified':category=='read_only_api_verified','category':category,'checked_at':iso(row.created_at)}
+
 def merchant():
     return dict(name=os.getenv('BILLING_MERCHANT_NAME','').strip()[:200],address=os.getenv('BILLING_MERCHANT_ADDRESS','').strip()[:500],email=os.getenv('BILLING_SUPPORT_EMAIL','').strip()[:254])
 def gates(db):
@@ -57,7 +76,9 @@ def gates(db):
     # Support address is explicitly supplied by owner for PUBLIC display.
     reviewed=db.query(Question).filter(Question.reviewed.is_(True),~Question.source.in_(('Original illustrative sample; not official','Archived illustrative sample'))).count()
     checks={'live_mode_selected':mode()=='live','checkout_switch':flag('ENABLE_LIVE_CHECKOUT'),
-            'live_credentials':configured(),'owner_launch_approved':flag('COMMERCIAL_LAUNCH_APPROVED'),
+            'live_credentials':configured(),'test_credentials_separated':test_credentials_separate(),
+            'live_api_probe_verified':live_probe_status(db)['verified'],'live_webhook_owner_configured':flag('RAZORPAY_LIVE_WEBHOOK_CONFIGURED'),
+            'owner_launch_approved':flag('COMMERCIAL_LAUNCH_APPROVED'),
             'policies_approved':flag('PAYMENT_POLICIES_APPROVED'),
             'merchant_details':bool(p['name'] and p['address'] and re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',p['email'])),
             'email_delivery_configured':mail_ready(),
@@ -67,6 +88,9 @@ def gates(db):
             'reviewed_content_minimum':reviewed>=100}
     return {'ready':all(checks.values()),'checks':checks,'reviewed_questions':reviewed,'minimum_reviewed_questions':100,'reviewed_shortfall':max(0,100-reviewed),'mode':mode(),'policy_version':POLICY_VERSION}
 
+class PaymentNoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+
 def provider(path,payload=None):
     if not configured():raise HTTPException(503,'Live reconciliation credentials are not configured')
     # Path components are always internally assembled from validated IDs.
@@ -74,7 +98,7 @@ def provider(path,payload=None):
     req=Request('https://api.razorpay.com/v1/'+path,data=json.dumps(payload).encode() if payload is not None else None,
         headers={'Authorization':'Basic '+b64encode((key+':'+secret).encode()).decode(),'Content-Type':'application/json'})
     try:
-        with urlopen(req,timeout=8) as r:data=json.load(r)
+        with build_opener(PaymentNoRedirect()).open(req,timeout=8) as r:data=json.loads(r.read(1048577))
         if not isinstance(data,dict):raise ValueError()
         return data
     except Exception:raise HTTPException(502,'Live payment provider unavailable; retry or check payment history')
@@ -111,12 +135,30 @@ def order_for_user(db,uid,oid):
     if not o:raise HTTPException(404,'Order not found')
     return o
 
+@app.post('/api/admin/billing/live-credentials-probe')
+def live_credentials_probe(u=Depends(admin),db=Depends(db_session)):
+    # Owner-only, read-only GET; never create an order or charge or expose the
+    # merchant's order records. It is safe while the checkout switch is off.
+    fingerprint=probe_fingerprint()
+    if not fingerprint:return live_probe_status(db)
+    from .rate_limit import allow
+    if not allow('live_payment_probe',str(u.id),3,60):
+        raise HTTPException(429,'Credential check rate limited; retry in a minute')
+    try:
+        response=provider('orders?count=1')
+        category='read_only_api_verified' if response.get('entity')=='collection' and isinstance(response.get('items'),list) else 'unexpected_provider_response'
+    except HTTPException:
+        category='provider_rejected_or_unreachable'
+    db.add(Audit(actor_id=u.id,action='live_credential_probe',details=fingerprint+':'+category));db.commit()
+    return live_probe_status(db)
+
 @app.get('/api/admin/billing/readiness')
 def owner_readiness(u=Depends(admin),db=Depends(db_session)):
     result=gates(db)
     result['orders']=db.query(LiveOrder).count()
     result['captured']=db.query(LiveOrder).filter(LiveOrder.payment_id.is_not(None)).count()
     result['support_review']=db.query(LiveOrder).filter_by(state='closed_account_review').count()
+    result['credential_probe']=live_probe_status(db)
     result['webhook_url']=(os.getenv('APP_PUBLIC_URL','https://spardhaai-api-pueo.onrender.com').rstrip('/')+'/api/billing/live/webhook')
     return result
 
