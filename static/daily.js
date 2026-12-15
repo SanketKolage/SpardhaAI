@@ -65,7 +65,7 @@ function render(){
   if(!daily.data.questions.length){const c=el('section','card');c.append(el('h2','',tr('Challenge not available today','आजचे आव्हान उपलब्ध नाही')),el('p','muted',tr('Check back after more reviewed questions are published.','आणखी पडताळलेले प्रश्न प्रकाशित झाल्यावर पुन्हा या.')),link(tr('Open study space','अभ्यास केंद्र उघडा'),'/'));root.append(c);return;}
   if(daily.result){const r=daily.result;const summary=el('section','daily-summary');
     summary.append(el('strong','',tr('Your score','तुमचे गुण')),el('div','daily-score',r.score+' / '+r.total),el('p','',tr('Come back tomorrow for another challenge.','उद्या नवीन आव्हानासाठी पुन्हा या.')));
-    const actions=el('div','daily-actions');actions.append(btn(tr('Share my score','माझे गुण शेअर करा'),share),link(tr('Study more for free →','आणखी मोफत अभ्यास करा →'),'/'));summary.append(actions);
+    const actions=el('div','daily-actions');actions.append(btn(tr('Save offline review cards','ऑफलाइन उजळणी कार्डे जतन करा'),saveDailyCards),btn(tr('Share my score','माझे गुण शेअर करा'),share),link(tr('Study more for free →','आणखी मोफत अभ्यास करा →'),'/'));summary.append(actions);
     const fb=el('textarea','daily-share-text');fb.id='shareFallback';fb.hidden=true;fb.readOnly=true;fb.setAttribute('aria-label',tr('Share text','शेअर मजकूर'));summary.append(fb);root.append(summary);
     r.results.forEach((q,i)=>root.append(questionCard(q,i,true)));return;
   }
@@ -84,3 +84,11 @@ async function grade(){
   finally{daily.busy=false;render();}
 }
 load();
+
+function saveDailyCards(){
+ const r=daily.result;if(!r)return;try{
+ const cards=r.results.slice(0,3).map(q=>({en:q.en,mr:q.mr,explanation_en:q.explanation_en,explanation_mr:q.explanation_mr,source:q.source}));
+ localStorage.setItem('spardha_public_review_v1',JSON.stringify({saved_at:r.date,cards}));
+ byId('dailyStatus').textContent=tr('Public review cards saved on this device. Open SpardhaAI offline to review or clear them.','सार्वजनिक उजळणी कार्डे या डिव्हाइसवर जतन केली. ऑफलाइन SpardhaAI उघडून पहा किंवा हटवा.');
+ }catch{byId('dailyStatus').textContent=tr('Unable to save on this device.','या डिव्हाइसवर जतन करता आले नाही.');}
+}
