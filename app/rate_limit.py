@@ -34,3 +34,13 @@ def allow(group,identity,limit,seconds=60,now=None):
         hit=db.execute(stmt).scalar_one_or_none()
         db.commit()
         return hit is not None
+
+
+def window_status(db,group,identity,limit,seconds=60,now=None):
+    """Read current shared counter without incrementing it or storing identity."""
+    now=time.time() if now is None else now
+    window=int(now)//seconds
+    row=db.get(RequestWindow,(bucket_key(group,identity),window))
+    used=row.hits if row else 0
+    return {'limit':limit,'used':used,'remaining':max(0,limit-used),
+            'reset_at':datetime.utcfromtimestamp((window+1)*seconds).isoformat()+'Z'}

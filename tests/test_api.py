@@ -986,6 +986,7 @@ def test_free_ai_opt_in_failover_cache_and_quota(client,monkeypatch):
         personal=main.Source(title='Private licensed source',body='Godavari is a major river.',reviewed=True,url='https://example.org/')
         db.add_all([public,private,personal]);db.commit();sid=public.id
     monkeypatch.setenv('ENABLE_FREE_AI','true')
+    monkeypatch.setenv('FREE_AI_PRIMARY','gemini')
     monkeypatch.setenv('ALLOW_BILLABLE_AI','true')
     monkeypatch.setenv('ENABLE_VECTOR_RAG','true')
     monkeypatch.setenv('GEMINI_API_KEY','fake')
@@ -1011,6 +1012,8 @@ def test_free_ai_opt_in_failover_cache_and_quota(client,monkeypatch):
     prompt['allow_external']=True
     d=client.post('/api/tutor',headers=h,json=prompt).json()
     assert d['mode']=='free_openrouter' and not d['cached'] and calls==['gemini','openrouter']
+    assert [x['provider'] for x in d['ai_route']]==['gemini','openrouter']
+    assert d['ai_route'][-1]['outcome']=='validated_generation'
     assert client.post('/api/tutor',headers=h,json=prompt).json()['cached']
     assert calls==['gemini','openrouter']
     monkeypatch.setattr(rate_limit,'allow',lambda *a:False)
@@ -1019,7 +1022,7 @@ def test_free_ai_opt_in_failover_cache_and_quota(client,monkeypatch):
         hits=rag.retrieve_hits('Godavari river',db)
         from app.local_rag import local_answer
         fallback=local_answer('Godavari river',hits,'en')
-        assert free_ai.answer_or_local(999,'Godavari river','en',hits,fallback,True)==fallback
+        assert free_ai.answer_or_local(999,'Godavari river','en',hits,fallback,True)['mode']==fallback['mode']
         assert free_ai.answer_or_local(999,'Godavari river my email me@example.com','en',hits,fallback,True)==fallback
     assert calls==['gemini','openrouter']
     free_ai.CACHE.clear();free_ai.COOLDOWN.clear()
@@ -1290,3 +1293,38 @@ def test_tutor_format_instructions_bilingual_and_admin_quota(client,monkeypatch)
     assert client.post('/api/tutor',headers=owner,json={'question':'Finance Commission Article 281'}).json()['mode']=='no_verified_sources'
     assert calls==['openrouter','openrouter']
     free_ai.CACHE.clear();free_ai.COOLDOWN.clear()
+
+
+def test_read_only_live_credentials_probe_and_rotation(client,monkeypatch):
+    from app import live_billing
+    owner=reg(client,'admin@example.com')
+    student=reg(client,'probe-student@example.com')
+    monkeypatch.setenv('SPARDHAAI_PAYMENT_MODE','test')
+    monkeypatch.setenv('ENABLE_LIVE_CHECKOUT','false')
+    monkeypatch.setenv('RAZORPAY_KEY_ID','rzp_test_SyntheticOnly')
+    monkeypatch.setenv('RAZORPAY_KEY_SECRET','test-key')
+    monkeypatch.setenv('RAZORPAY_WEBHOOK_SECRET','test-webhook')
+    monkeypatch.setenv('RAZORPAY_LIVE_KEY_ID','rzp_live_SyntheticOnly')
+    monkeypatch.setenv('RAZORPAY_LIVE_KEY_SECRET','live-key')
+    monkeypatch.setenv('RAZORPAY_LIVE_WEBHOOK_SECRET','live-webhook')
+    calls=[]
+    def mocked(path,payload=None):
+        calls.append((path,payload))
+        assert path=='orders?count=1' and payload is None
+        return {'entity':'collection','items':[{'id':'private-order-example','notes':{'private':'never-return'}}]}
+    monkeypatch.setattr(live_billing,'provider',mocked)
+    path='/api/admin/billing/live-credentials-probe'
+    assert client.post(path,headers=student).status_code==403
+    assert client.get('/api/admin/billing/readiness',headers=owner).json()['checks']['live_api_probe_verified'] is False
+    result=client.post(path,headers=owner).json()
+    assert result['verified'] and result['category']=='read_only_api_verified'
+    assert calls==[('orders?count=1',None)]
+    assert 'private-order-example' not in json.dumps(result) and 'live-key' not in json.dumps(result)
+    r=client.get('/api/admin/billing/readiness',headers=owner).json()
+    assert r['checks']['live_api_probe_verified'] and r['checks']['test_credentials_separated']
+    assert not r['ready'] and r['orders']==0 and not r['checks']['checkout_switch']
+    monkeypatch.setenv('RAZORPAY_LIVE_KEY_SECRET','rotated-key')
+    assert not client.get('/api/admin/billing/readiness',headers=owner).json()['checks']['live_api_probe_verified']
+    monkeypatch.setenv('RAZORPAY_LIVE_WEBHOOK_SECRET','test-webhook')
+    assert not client.get('/api/admin/billing/readiness',headers=owner).json()['checks']['test_credentials_separated']
+    assert client.get('/api/billing/status',headers=student).json()['mode']=='test'

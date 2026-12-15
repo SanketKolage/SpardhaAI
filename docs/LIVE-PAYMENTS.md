@@ -89,3 +89,6 @@ A code regression with mocked Razorpay is not merchant acceptance testing.
 Free infrastructure can sleep and has quotas; monitor delivery and backups.
 Confirm commercial use and capacity before launch. No payment credentials,
 billing identity or personal documents belong in GitHub.
+
+## 0.14.11 preflight (no live charge)
+The Admin launch panel now requires canonical, separate test credentials, a read-only Razorpay API probe using the current live credentials, and RAZORPAY_LIVE_WEBHOOK_CONFIGURED=true (owner attestation of actual live webhook configuration). The authenticated probe uses only GET /v1/orders?count=1, never creates or captures any payment, and returns no order data. Successful check is stored as a credential-bound HMAC audit record; a changed key or webhook secret invalidates the result. It verifies API access, not webhook delivery or ability to settle funds. Keep checkout disabled until every launch gate is true apart from the checkout switch. Test and live key/secret and webhook secret values must be different. Test flow and backup flags are owner attestations of actual verified results; never set them simply to make the gate green.

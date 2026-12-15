@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 CAPS = {'openrouter':40,'gemini':20}
 GEMINI_MODELS = {'gemini-3.8-flash','gemini-3.5-flash-lite'}
@@ -26,14 +27,24 @@ def providers():
         result.append(('gemini',model,os.environ['GEMINI_API_KEY']))
     if os.getenv('OPENROUTER_API_KEY'):
         result.append(('openrouter','openrouter/free',os.environ['OPENROUTER_API_KEY']))
-    return result
+    primary=os.getenv('FREE_AI_PRIMARY','openrouter').strip().lower()
+    if primary not in CAPS:primary='openrouter'
+    return sorted(result,key=lambda p:p[0]!=primary)
 
 def status():
     configured=providers()
     return {'free_generation_enabled':bool(configured),'free_only_mode':enabled(),
             'free_providers':[p[0] for p in configured],
             'free_daily_attempt_caps':{p[0]:CAPS[p[0]] for p in configured},
-            'free_requires_consent':True}
+            'free_requires_consent':True,'automatic_failover':True,'free_max_attempts_per_question':3}
+
+def capacity_status(db):
+    from .rate_limit import window_status
+    configured=providers()
+    with LOCK:cooldowns={p:max(0,int(t-time.monotonic()+0.999)) for p,t in COOLDOWN.items()}
+    return {p:{'model':m,'minute':window_status(db,'free_ai_minute',p,3,60),
+            'day':window_status(db,'free_ai_day',p,CAPS[p],86400),'cooldown_seconds':cooldowns.get(p,0)}
+            for p,m,_ in configured}
 
 def diagnostic_status():
     with LOCK:
@@ -47,6 +58,18 @@ def record_diagnostic(provider,category,http_status=None,validation_reason=None)
     with LOCK:DIAGNOSTICS[provider]=result
     print('Free tutor diagnostic: '+json.dumps(result),flush=True)
     return result
+
+def cooldown_seconds(exc,category):
+    if category=='structured_format_unavailable':return 0
+    if category in ('provider_authentication_rejected','provider_requires_credit_or_payment','provider_permission_or_free_tier_rejected'):
+        return 900
+    if category=='provider_rate_limited':
+        try:
+            value=exc.headers.get('Retry-After','')
+            wait=float(value) if value.isdigit() else (parsedate_to_datetime(value)-datetime.now(timezone.utc)).total_seconds()
+            return max(60,min(86400,int(wait)+1))
+        except (AttributeError,TypeError,ValueError,OverflowError):return 300
+    return 60
 
 def classify_provider_error(exc):
     if isinstance(exc,HTTPError):
@@ -205,8 +228,9 @@ def attempt_generation(provider,model,secret,question,evidence,language,structur
         return parsed,record_diagnostic(provider,'validated_generation')
     except Exception as exc:
         category,status=classify_provider_error(exc)
-        if category!='structured_format_unavailable':
-            with LOCK:COOLDOWN[provider]=time.monotonic()+60
+        wait=cooldown_seconds(exc,category)
+        if wait:
+            with LOCK:COOLDOWN[provider]=max(COOLDOWN.get(provider,0),time.monotonic()+wait)
         return None,record_diagnostic(provider,category,status)
 
 def provider_probe(name):
@@ -219,6 +243,34 @@ def provider_probe(name):
     if parsed and not re.search(r'\bblue\b',parsed[0],re.I):
         return record_diagnostic(name,'probe_answer_incorrect')
     return diagnostic
+
+REPAIRABLE={'empty_model_content','invalid_json','invalid_json_shape','answer_missing_or_too_long',
+    'evidence_missing_or_invalid','evidence_item_invalid','unknown_evidence_source','unknown_evidence_span',
+    'evidence_quote_not_found','answer_citations_missing','unknown_answer_source','citation_evidence_mismatch',
+    'answer_language_mismatch'}
+
+def routed_generation(configured,question,evidence,language):
+    """Try distinct providers before one optional compatibility/format repair.
+    Shared attempt limits and cooldown are enforced inside attempt_generation.
+    No failed raw output, key, user ID or source text is in the routing trace.
+    """
+    trace=[];repairs=[]
+    for provider,model,secret in configured:
+        parsed,outcome=attempt_generation(provider,model,secret,question,evidence,language)
+        trace.append({'provider':provider,'outcome':outcome['category']})
+        if parsed:return parsed,provider,trace
+        if provider=='openrouter' and outcome['category']=='structured_format_unavailable':
+            repairs.append((provider,model,secret,False))
+        elif outcome.get('validation_reason') in REPAIRABLE:
+            repairs.append((provider,model,secret,True))
+    # One repair across all providers, only after the alternatives were tried.
+    if repairs:
+        provider,model,secret,structured=repairs[0]
+        args=(provider,model,secret,question,evidence,language)
+        parsed,outcome=attempt_generation(*args) if structured else attempt_generation(*args,structured=False)
+        trace.append({'provider':provider,'outcome':outcome['category']})
+        if parsed:return parsed,provider,trace
+    return None,None,trace
 
 def answer_or_local(user_id,question,language,hits,fallback,consent):
     if not consent:
@@ -242,28 +294,15 @@ def answer_or_local(user_id,question,language,hits,fallback,consent):
             result=copy.deepcopy(entry[1]);result['cached']=True
             return result
         if entry: CACHE.pop(key,None)
-    for provider,model,secret in configured:
-        parsed,outcome=attempt_generation(provider,model,secret,question,evidence,language)
-        # One additional free, quota-accounted attempt on a structure failure.
-        # Do not retry evidence abstentions, privacy rejection, provider errors
-        # or budget exhaustion. Never send the failed model output upstream.
-        if not parsed and provider=='openrouter' and outcome['category']=='structured_format_unavailable':
-            # Only remove the optional JSON-mode hint. The request still
-            # requires free prices, denied data collection, and local validation.
-            parsed,_=attempt_generation(provider,model,secret,question,evidence,language,structured=False)
-        elif not parsed and outcome.get('validation_reason') in (
-            'empty_model_content','invalid_json','invalid_json_shape','answer_missing_or_too_long',
-            'evidence_missing_or_invalid','evidence_item_invalid','unknown_evidence_source',
-            'unknown_evidence_span','evidence_quote_not_found','answer_citations_missing',
-            'unknown_answer_source','citation_evidence_mismatch','answer_language_mismatch'):
-            parsed,_=attempt_generation(provider,model,secret,question,evidence,language)
-        if not parsed:continue
+    parsed,provider,trace=routed_generation(configured,question,evidence,language)
+    if parsed:
         answer,citations=parsed
-        result={'mode':'free_'+provider,'retrieval':fallback['retrieval'],'answer':answer,'citations':citations,'cached':False,'ai_assisted':True}
+        result={'mode':'free_'+provider,'retrieval':fallback['retrieval'],'answer':answer,'citations':citations,
+                'cached':False,'ai_assisted':True,'ai_route':trace}
         with LOCK:
             CACHE[key]=(time.monotonic(),copy.deepcopy(result));CACHE.move_to_end(key)
-            while len(CACHE)>128: CACHE.popitem(last=False)
+            while len(CACHE)>128:CACHE.popitem(last=False)
         record_diagnostic('tutor','validated_generation')
         return result
     record_diagnostic('tutor','local_fallback_after_provider_attempts')
-    return fallback
+    return {**fallback,'ai_route':trace}
