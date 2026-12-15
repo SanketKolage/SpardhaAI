@@ -201,8 +201,6 @@ with tempfile.TemporaryDirectory() as d:
             expect(page.locator('#studyHome')).to_contain_text('First practice')
             expect(page.locator('#studyHome [role=progressbar]')).to_have_attribute('aria-valuenow','20')
             nav('MCQ Practice')
-
-            page.get_by_role('button',name='New session',exact=True).click()
             expect(page.locator('#demoFilter')).to_be_visible()
             page.set_viewport_size({'width':390,'height':844})
             page.locator('.mobilehead select').select_option('practice')
