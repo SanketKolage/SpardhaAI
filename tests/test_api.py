@@ -1220,3 +1220,31 @@ def test_safe_email_diagnostics(client,monkeypatch):
     diag=client.get('/api/admin/operations',headers=owner).json()['mail_diagnostic']
     assert diag['category']=='provider_ip_rejected' and diag['http_status']==401
     assert 'synthetic-private-key' not in json.dumps(diag) and 'mail-diagnostic-student' not in json.dumps(diag)
+
+def test_ai_admin_probe_privacy_and_auth(client,monkeypatch):
+    from app import free_ai,rate_limit
+    from io import BytesIO
+    from urllib.error import HTTPError
+    free_ai.COOLDOWN.clear()
+    free_ai.DIAGNOSTICS.clear()
+    student=reg(client,'ai-probe-student@example.com')
+    owner=reg(client,'admin@example.com')
+    monkeypatch.setenv('ENABLE_FREE_AI','true')
+    monkeypatch.setenv('OPENROUTER_API_KEY','synthetic-private-key')
+    def accepted(provider,model,key,question,evidence,language):
+        assert provider=='openrouter' and model=='openrouter/free'
+        assert 'student' not in question and len(evidence)==1 and evidence[0]['id']=='1'
+        return json.dumps({'answer':'The test color is blue [1].','evidence':[{'id':'1','quote':'blue as the test color'}]})
+    monkeypatch.setattr(free_ai,'request_generation',accepted)
+    assert client.post('/api/admin/operations/ai-probe/openrouter',headers=student).status_code==403
+    outcome=client.post('/api/admin/operations/ai-probe/openrouter',headers=owner).json()
+    assert outcome['category']=='validated_generation'
+    def rejected(*args):
+        raise HTTPError('https://openrouter.ai/api/v1/chat/completions',404,'error',{},BytesIO(b'{"message":"No endpoints found matching your data policy; secret synthetic-private-key"}'))
+    monkeypatch.setattr(free_ai,'request_generation',rejected)
+    outcome=client.post('/api/admin/operations/ai-probe/openrouter',headers=owner).json()
+    assert outcome['category']=='no_eligible_provider_or_privacy_route' and outcome['http_status']==404
+    assert 'synthetic-private-key' not in json.dumps(outcome)
+    assert client.get('/api/admin/operations',headers=owner).json()['ai_diagnostics']['openrouter']['category']=='no_eligible_provider_or_privacy_route'
+    free_ai.COOLDOWN.clear()
+    free_ai.DIAGNOSTICS.clear()
