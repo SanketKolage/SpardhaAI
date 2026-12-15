@@ -11,6 +11,10 @@ class FreeAITests(unittest.TestCase):
             _,_,p=f.build_request('openrouter','openrouter/free','fake','Godavari?',self.ev,'en')
             self.assertEqual(p['provider']['max_price'],{'prompt':0,'completion':0})
             self.assertEqual(p['provider']['data_collection'],'deny')
+            self.assertEqual(p['response_format'],{'type':'json_object'})
+            _,_,fallback=f.build_request('openrouter','openrouter/free','fake','Godavari?',self.ev,'en',structured=False)
+            self.assertNotIn('response_format',fallback)
+            self.assertEqual(fallback['provider'],p['provider'])
             self.assertNotIn('fake',json.dumps(p))
             with self.assertRaises(ValueError):
                 f.build_request('openrouter','paid-model','fake','Godavari?',self.ev,'en')
@@ -31,6 +35,25 @@ class FreeAITests(unittest.TestCase):
             {'answer':good['answer'],'evidence':[]},
             {'answer':'Contact me@example.com [7]','evidence':good['evidence']}]:
             self.assertIsNone(f.validate(json.dumps(bad),self.ev))
+    def test_numbered_source_span_and_marathi_citation(self):
+        ev=[{'id':12,'excerpt':'Article 280 establishes the Finance Commission. It advises the President on tax revenue sharing.'}]
+        good={'answer':'वित्त आयोगाची स्थापना कलम २८० नुसार होते. [१२]','evidence':[{'id':'१२','span':'१'}]}
+        parsed,reason=f.validate_with_reason(json.dumps(good),ev)
+        self.assertIsNone(reason)
+        self.assertTrue(parsed[0].endswith('[12]'))
+        self.assertEqual(parsed[1][0]['supporting_quotes'],['Article 280 establishes the Finance Commission.'])
+        good['answer']='वित्त आयोगाची स्थापना कलम २८० नुसार होते.'
+        self.assertTrue(f.validate(json.dumps(good),ev)[0].endswith('[12]'))
+        for bad,reason in [
+          ({'answer':'Wrong [12]','evidence':[{'id':12,'span':99}]},'unknown_evidence_span'),
+          ({'answer':'Wrong [999]','evidence':[{'id':12,'span':1}]},'unknown_answer_source'),
+          ({'answer':'Wrong [12]','evidence':[{'id':99,'span':1}]},'unknown_evidence_source'),
+          ({'answer':'Wrong [12]','evidence':[{'id':12,'quote':'A made up passage.'}]},'evidence_quote_not_found'),
+          ({'answer':'','evidence':[]},'model_reported_insufficient_evidence'),
+          ({'answer':'Claim [12]','evidence':[]},'evidence_missing_or_invalid')]:
+            self.assertEqual(f.validate_with_reason(json.dumps(bad),ev),(None,reason))
+        self.assertEqual(f.validate_with_reason('not json',ev),(None,'invalid_json'))
+        self.assertEqual(f.validate_with_reason(json.dumps({'answer':'No citations','evidence':[{'id':12,'span':1},{'id':13,'span':1}]}),ev+[{'id':13,'excerpt':'Another actual source sentence.'}]),(None,'answer_citations_missing'))
     def test_public_source_guard(self):
         self.assertTrue(f.public_url('https://mpsc.gov.in/notice'))
         for url in ['http://mpsc.gov.in','https://gov.in.example.org','https://user:secret@mpsc.gov.in','https://mpsc.gov.in:8080','file:///tmp/a']:
