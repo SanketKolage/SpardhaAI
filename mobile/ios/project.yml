@@ -1,0 +1,17 @@
+name: SpardhaAI
+options:
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  SpardhaAI:
+    type: application
+    platform: iOS
+    sources: [SpardhaAI]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.spardhaai.study
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: SpardhaAI
+        MARKETING_VERSION: "0.14.13"
+        CURRENT_PROJECT_VERSION: "147"
+        SWIFT_VERSION: "5.0"

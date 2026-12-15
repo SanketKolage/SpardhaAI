@@ -133,7 +133,7 @@ class Audit(Base):
     created_at=Column(DateTime,default=datetime.utcnow)
 
 ensure_schema()
-app=FastAPI(title='SpardhaAI API',version='0.14.12',docs_url='/api/docs',openapi_url='/api/openapi.json')
+app=FastAPI(title='SpardhaAI API',version='0.14.13',docs_url='/api/docs',openapi_url='/api/openapi.json')
 origins=[o.strip() for o in os.getenv('CORS_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if o.strip()]
 class BodyLimit:
     def __init__(self,app):self.app=app
@@ -180,6 +180,11 @@ async def validation_error(request,exc):
 @app.middleware('http')
 async def limit(request:Request,call_next):
     path=request.url.path
+    # Study-only native beta. This is a UI/distribution boundary, not auth:
+    # normal browser billing still requires its existing server-side gates.
+    if ('SpardhaAIStudyBeta/' in request.headers.get('user-agent','') and request.method=='POST'
+        and path in ('/api/billing/order','/api/billing/recurring','/api/billing/live/order')):
+        return secure_headers(JSONResponse({'detail':'Purchases are unavailable in the native study beta.'},status_code=403),request)
     if path.startswith('/api/'):
         try:size=int(request.headers.get('content-length','0') or '0')
         except ValueError:return secure_headers(JSONResponse({'detail':'Invalid content length'},status_code=400),request)
@@ -558,7 +563,7 @@ def health(db:Session=Depends(db_session)):
     except Exception:raise HTTPException(503,'Database unavailable')
     from .live_billing import mode,flag
     return {'status':'ok','release':app.version,'payment_mode':'test_only' if mode()=='test' else 'live_mode_switch_on' if flag('ENABLE_LIVE_CHECKOUT') else 'live_checkout_paused'}
-from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence, content_quality, live_billing, daily_challenge, coach, engagement
+from . import features, rag, import_setup, accounts, billing_ops, admin_ops, recurring, pyq, official_feeds, review_bank, rate_limit, operations, privacy, candidate_review, intelligence, content_quality, live_billing, daily_challenge, coach, engagement, practice_catalog
 app.mount('/static',StaticFiles(directory=str(ROOT/'static')),name='static')
 @app.get('/')
 def index():return FileResponse(ROOT/'static'/'index.html')

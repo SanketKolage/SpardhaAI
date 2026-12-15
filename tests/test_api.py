@@ -1377,3 +1377,41 @@ def test_pwa_public_routes_and_no_private_cache(client):
     assert 'manifest.webmanifest' in client.get('/').text
     assert 'manifest.webmanifest' in client.get('/daily').text
     assert client.get('/api/study/home').headers['cache-control']=='no-store'
+
+def test_catalog_batch_is_private_idempotent_and_exact(client):
+    a=reg(client,'admin@example.com');h=reg(client,'student@example.com')
+    base='/api/admin/practice-catalog'
+    assert client.post(base+'/stage',headers=h).status_code==403
+    r=client.post(base+'/stage',headers=a)
+    assert r.status_code==200 and r.json()['created']==200,r.text
+    assert client.post(base+'/stage',headers=a).json()['created']==0
+    assert client.get(base+'/preview',headers=h).status_code==403
+    p=client.get(base+'/preview',headers=a).json()
+    assert p['staged']==200 and p['approved']==0 and len(p['questions'])==20
+    assert client.get('/api/questions?origin=generated',headers=h).json()['questions']==[]
+    body={'ids':[q['id'] for q in p['questions']],'digest':p['digest'],'checked_bilingual':True,'checked_solution':True,'confirmed_not_official':True}
+    assert client.post(base+'/approve',headers=h,json=body).status_code==403
+    assert client.post(base+'/approve',headers=a,json=dict(body,checked_solution=False)).status_code==422
+    assert client.post(base+'/approve',headers=a,json=dict(body,digest='0'*64)).status_code==409
+    assert client.post(base+'/approve',headers=a,json=body).json()=={'approved':20,'official_pyq':False}
+    assert client.post(base+'/approve',headers=a,json=body).status_code==409
+    assert client.get(base+'/preview',headers=a).json()['approved']==20
+    assert len(client.get('/api/questions?origin=generated&limit=1',headers=h).json()['questions'])>0
+    assert client.get('/api/questions',headers=h).json()['questions']==[]
+    assert client.get('/api/intelligence/patterns',headers=h).json()['verified_evidence_records']==0
+    # Edited items are held, not silently re-approved.
+    next_p=client.get(base+'/preview',headers=a).json()
+    qid=next_p['questions'][0]['id']
+    with SessionLocal() as db:
+        q=db.get(Question,qid);q.explanation_en='Modified explanation';db.commit()
+    assert client.get(base+'/preview',headers=a).json()['held_modified']==1
+    stale=dict(body,ids=[q['id'] for q in next_p['questions']],digest=next_p['digest'])
+    assert client.post(base+'/approve',headers=a,json=stale).status_code==409
+
+def test_native_beta_checkout_blocked_and_web_unchanged(client):
+    h=reg(client,'mobile@example.com')
+    for path in ('order','recurring','live/order'):
+        r=client.post('/api/billing/'+path,headers={**h,'User-Agent':'Android WebView SpardhaAIStudyBeta/1.0'},json={'plan':'premium'})
+        assert r.status_code==403 and 'native study beta' in r.json()['detail']
+    assert client.get('/api/me',headers={**h,'User-Agent':'Android WebView SpardhaAIStudyBeta/1.0'}).status_code==200
+    assert client.get('/api/health').json()['release']=='0.14.13'
