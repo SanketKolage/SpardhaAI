@@ -1432,3 +1432,21 @@ def test_native_beta_checkout_blocked_and_web_unchanged(client):
         assert r.status_code==403 and 'native study beta' in r.json()['detail']
     assert client.get('/api/me',headers={**h,'User-Agent':'Android WebView SpardhaAIStudyBeta/1.0'}).status_code==200
     assert client.get('/api/health').json()['release']==app.version
+
+def test_group_c_pattern_catalog_auth_and_exact_batch(client):
+    a=reg(client,'admin@example.com');h=reg(client,'student@example.com')
+    base='/api/admin/practice-catalog';cid='spardha-original-pyq-patterns-v2';query='?catalog_id='+cid
+    assert client.post(base+'/stage'+query,headers=h).status_code==403
+    assert client.post(base+'/stage?catalog_id=unknown',headers=a).status_code==422
+    assert client.post(base+'/stage'+query,headers=a).json()['created']==240
+    assert client.post(base+'/stage'+query,headers=a).json()['created']==0
+    assert client.get(base+'/preview',headers=a).json()['staged']==0
+    p=client.get(base+'/preview'+query,headers=a).json()
+    assert p['catalog']==cid and p['staged']==240 and p['approved']==0
+    assert not client.get('/api/questions?origin=generated',headers=h).json()['questions']
+    body={'ids':[q['id'] for q in p['questions']],'digest':p['digest'],'checked_bilingual':True,'checked_solution':True,'confirmed_not_official':True}
+    assert client.post(base+'/approve',headers=a,json=body).status_code==409
+    assert client.post(base+'/approve',headers=h,json=dict(body,catalog_id=cid)).status_code==403
+    assert client.post(base+'/approve',headers=a,json=dict(body,catalog_id=cid)).json()=={'approved':20,'official_pyq':False}
+    assert client.get(base+'/preview'+query,headers=a).json()['approved']==20
+    assert not client.get('/api/questions',headers=h).json()['questions']
