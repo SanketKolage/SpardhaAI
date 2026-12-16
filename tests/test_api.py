@@ -1167,8 +1167,23 @@ def test_prepared_batch_owner_preview_and_atomic_publication(client):
         evidence.append(dict(row,evidence={'paper_sha256':paper,'record_key':'A:'+str(n),'exam':'Group B','year':'2026','key_status':'publisher_pair_byte_match_ocr_pending','booklet':'A','number':n,'paper_url':'https://mpsc.gov.in/test-paper','key_url':'https://mpsc.gov.in/test-key','key_sha256':key,'key_page':1,'key_option_one_based':2}))
         records.append(dict(row,question=draft,checked_visual_source=True,checked_key_row=True))
     path='/api/admin/content-quality'
-    assert client.post(path+'/attach-evidence',headers=adm,json={'records':evidence}).status_code==200
-    assert client.post(path+'/prepare',headers=adm,json={'records':records}).json()['prepared']==2
+    bundle={'records':[dict(r,evidence=e['evidence']) for r,e in zip(records,evidence)]}
+    assert client.post(path+'/stage-bundle',headers=h,json=bundle).status_code==403
+    duplicate={'records':[bundle['records'][0]]*2}
+    assert client.post(path+'/stage-bundle',headers=adm,json=duplicate).status_code==422
+    invalid=copy.deepcopy(bundle);invalid['records'][1]['question']['correct']=0
+    result=client.post(path+'/stage-bundle',headers=adm,json=invalid)
+    assert result.status_code==422,result.text
+    # Both evidence and preparation must roll back on a later invalid row.
+    assert client.get(path,headers=adm).json()['evidence_status']=={'missing_structured_evidence':2}
+    assert client.get('/api/admin/overview',headers=adm).json()['questions']==len(SAMPLES)
+    staged=client.post(path+'/stage-bundle',headers=adm,json=bundle)
+    assert staged.status_code==200,staged.text
+    assert staged.json()['attached']==2 and staged.json()['prepared']==2 and staged.json()['published']==0
+    repeat=client.post(path+'/stage-bundle',headers=adm,json=bundle)
+    assert repeat.status_code==200,repeat.text
+    assert repeat.json()['unchanged']==2 and repeat.json()['already']==2
+    assert repeat.json()['preview_digest']==staged.json()['preview_digest']
     payload={'records':records}
     assert client.post(path+'/publication-preview',headers=h,json=payload).status_code==403
     preview=client.post(path+'/publication-preview',headers=adm,json=payload)
@@ -1196,6 +1211,8 @@ def test_prepared_batch_owner_preview_and_atomic_publication(client):
     with SessionLocal() as db:
         assert db.query(CandidateApproval).count()==2
     assert client.post(path+'/publish-prepared',headers=adm,json=confirm).status_code==409
+    assert client.post(path+'/stage-bundle',headers=adm,json=bundle).status_code==409
+    assert len(client.get('/api/questions?year=2026',headers=h).json()['questions'])==2
 
 def test_safe_email_diagnostics(client,monkeypatch):
     from app import accounts
@@ -1414,4 +1431,4 @@ def test_native_beta_checkout_blocked_and_web_unchanged(client):
         r=client.post('/api/billing/'+path,headers={**h,'User-Agent':'Android WebView SpardhaAIStudyBeta/1.0'},json={'plan':'premium'})
         assert r.status_code==403 and 'native study beta' in r.json()['detail']
     assert client.get('/api/me',headers={**h,'User-Agent':'Android WebView SpardhaAIStudyBeta/1.0'}).status_code==200
-    assert client.get('/api/health').json()['release']=='0.14.13'
+    assert client.get('/api/health').json()['release']==app.version
