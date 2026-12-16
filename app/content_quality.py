@@ -42,7 +42,7 @@ class EvidenceBatch(BaseModel):
 
 def candidate_lookup(db,records):
     sources={r.source for r in records}
-    rows=db.query(Candidate).filter(Candidate.source.in_(sources)).with_for_update().all()
+    rows=db.query(Candidate).filter(Candidate.source.in_(sources)).order_by(Candidate.id).with_for_update().all()
     by_ref={};by_id={};by_fingerprint={}
     for c in rows:
         data=json.loads(c.payload);by_id[c.id]=(c,data);by_fingerprint[c.fingerprint]=(c,data)
@@ -71,6 +71,9 @@ def candidate_lookup(db,records):
 
 @app.post('/api/admin/content-quality/attach-evidence')
 def attach(v:EvidenceBatch,u=Depends(admin),db=Depends(db_session)):
+    return _attach(v,u,db,commit=True)
+
+def _attach(v,u,db,*,commit):
     rows=candidate_lookup(db,v.records)
     count=unchanged=skipped=0;seen=set()
     for r,(c,d) in zip(v.records,rows):
@@ -112,7 +115,9 @@ def attach(v:EvidenceBatch,u=Depends(admin),db=Depends(db_session)):
         if not prior:db.add(CandidateIdentity(identity=ident,candidate_id=c.id,fingerprint=enriched))
         count+=1
     db.add(Audit(actor_id=u.id,action='attach_private_candidate_evidence',details=json.dumps({'attached':count,'unchanged':unchanged,'skipped_published':skipped,'published':0})))
-    try:db.commit()
+    try:
+        if commit:db.commit()
+        else:db.flush()
     except IntegrityError:db.rollback();raise HTTPException(409,'Concurrent evidence conflict')
     return {'attached':count,'unchanged':unchanged,'published':0,**({'skipped_published':skipped} if v.skip_published else {})}
 
@@ -146,6 +151,9 @@ class PreparedBatch(BaseModel):
 
 @app.post('/api/admin/content-quality/prepare')
 def prepare(v:PreparedBatch,u=Depends(admin),db=Depends(db_session)):
+    return _prepare(v,u,db,commit=True)
+
+def _prepare(v,u,db,*,commit):
     # No question can be prepared through this path unless matched to the
     # existing OCR source identity and a publisher-pair answer-key row.
     rows=candidate_lookup(db,v.records)
@@ -168,7 +176,8 @@ def prepare(v:PreparedBatch,u=Depends(admin),db=Depends(db_session)):
         db.add(q);db.flush();c.status='converted';c.question_id=q.id
         prepared+=1;ids.append(q.id)
     db.add(Audit(actor_id=u.id,action='prepare_source_checked_private_drafts',details=json.dumps({'prepared':prepared,'already':already,'published':0})))
-    db.commit()
+    if commit:db.commit()
+    else:db.flush()
     return {'prepared':prepared,'already':already,'question_ids':ids,'published':0}
 
 # Approval of a delegated, documented visual/key review. Unlike preparation,
@@ -242,3 +251,41 @@ def publish_prepared(v:ConfirmPreparedPublication,u=Depends(admin),db=Depends(db
     try:db.commit()
     except IntegrityError:db.rollback();raise HTTPException(409,'Concurrent approval conflict; no partial publication')
     return {'published':len(previews),'question_ids':[x['question_id'] for x in previews]}
+
+# Combined manifest: source checks and exact question preparation plus review
+# preview in a single transaction. No publication flag or payment changes.
+class PreparedBundleItem(PreparedDraftItem):
+    evidence:DraftEvidence
+
+class PreparedBundle(BaseModel):
+    records:list[PreparedBundleItem]=Field(min_length=1,max_length=100)
+
+@app.post('/api/admin/content-quality/stage-bundle')
+def stage_bundle(v:PreparedBundle,u=Depends(admin),db=Depends(db_session)):
+    if len({r.reference_id for r in v.records})!=len(v.records):
+        raise HTTPException(422,'Duplicate candidate reference in bundle')
+    evidence=[AttachEvidence.model_validate(r.model_dump()) for r in v.records]
+    prepared=[PreparedDraftItem.model_validate(r.model_dump(exclude={'evidence'})) for r in v.records]
+    attached=unchanged=created=already=0
+    try:
+        # Consistent locking for the whole batch; deterministic ordering reduces
+        # deadlock risk on overlapping admin requests.
+        candidate_lookup(db,prepared)
+        for i in range(0,len(evidence),50):
+            result=_attach(EvidenceBatch(records=evidence[i:i+50]),u,db,commit=False)
+            attached+=result['attached'];unchanged+=result['unchanged']
+        for i in range(0,len(prepared),25):
+            result=_prepare(PreparedBatch(records=prepared[i:i+25]),u,db,commit=False)
+            created+=result['prepared'];already+=result['already']
+        previews,_,digest=publication_preview(db,prepared,u.id)
+        db.add(Audit(actor_id=u.id,action='stage_private_review_bundle',details=json.dumps({
+            'count':len(prepared),'attached':attached,'prepared':created,'published':0,'preview_digest':digest})))
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409,'Concurrent bundle conflict; no partial changes')
+    return {'count':len(previews),'questions':previews,'preview_digest':digest,
+            'attached':attached,'unchanged':unchanged,'prepared':created,'already':already,'published':0}
