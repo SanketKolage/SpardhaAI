@@ -92,7 +92,7 @@ def send_mail(email, purpose, code):
     provider=mail_provider()
     if not mail_ready():raise RuntimeError('Mail service not configured')
     url=os.environ['APP_PUBLIC_URL'].rstrip('/')+'/#'+('verify-email' if purpose=='verify' else 'reset-password')+'='+code
-    msg=EmailMessage();msg['From']=os.environ['SMTP_FROM'];msg['To']=email;msg['Subject']='SpardhaAI account verification' if purpose=='verify' else 'SpardhaAI password reset'
+    msg=EmailMessage();msg['From']=os.environ['SMTP_FROM'];msg['To']=email;msg['Subject']='Mentrix account verification' if purpose=='verify' else 'Mentrix password reset'
     msg.set_content('Open this secure link within 30 minutes:\n'+url+'\nIf you did not request this, ignore the email.')
     if provider=='resend':
         req=Request('https://api.resend.com/emails',data=json.dumps({'from':os.environ['SMTP_FROM'],'to':[email],'subject':str(msg['Subject']),'text':msg.get_content()}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+os.environ['RESEND_API_KEY']},method='POST')
@@ -100,7 +100,7 @@ def send_mail(email, purpose, code):
         return
     if provider=='brevo':
         name,address=parseaddr(os.environ['SMTP_FROM'])
-        payload={'sender':{'name':name or 'SpardhaAI','email':address},'to':[{'email':email}],
+        payload={'sender':{'name':name or 'Mentrix','email':address},'to':[{'email':email}],
             'subject':str(msg['Subject']),'textContent':msg.get_content()}
         req=Request('https://api.brevo.com/v3/smtp/email',data=json.dumps(payload).encode(),
             headers={'Content-Type':'application/json','api-key':os.environ['BREVO_API_KEY']},method='POST')

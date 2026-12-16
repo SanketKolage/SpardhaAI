@@ -33,7 +33,7 @@ function headers(){
   byId('introText').textContent=tr('Try up to three reviewed questions. Learn from the explanations and challenge a friend.','तीन पर्यंत पडताळलेले प्रश्न सोडवा. स्पष्टीकरणातून शिका आणि मित्रांना आव्हान द्या.');
   byId('challengeDate').textContent=daily.data?.date? daily.data.date+' · IST':tr('New challenge daily','दररोज नवीन आव्हान');
   const s=byId('streak');s.hidden=!daily.streak;s.textContent=tr('Device streak: '+daily.streak+' day(s)','या डिव्हाइसवरील सातत्य: '+daily.streak+' दिवस');
-  byId('appLink').textContent=tr('Open SpardhaAI','SpardhaAI उघडा');
+  byId('appLink').textContent=tr('Open Mentrix','Mentrix उघडा');
   byId('policiesLink').textContent=tr('Policies','धोरणे');
   byId('disclaimer').textContent=tr('Independent exam practice. Not affiliated with MPSC. Guest scores are not saved to your student account.','स्वतंत्र परीक्षा सराव. MPSCशी संलग्न नाही. पाहुण्यांचे गुण विद्यार्थी खात्यात जतन होत नाहीत.');
 }
@@ -52,7 +52,7 @@ function questionCard(q,i,result){
   return card;
 }
 function shareText(){
-  const r=daily.result;return tr('I scored '+r.score+'/'+r.total+' in today’s SpardhaAI MPSC Challenge! Can you beat my score?','आजच्या SpardhaAI MPSC आव्हानात माझे गुण '+r.score+'/'+r.total+'! तुम्ही किती मिळवता?')+'\n'+location.origin+'/daily';
+  const r=daily.result;return tr('I scored '+r.score+'/'+r.total+' in today’s Mentrix MPSC Challenge! Can you beat my score?','आजच्या Mentrix MPSC आव्हानात माझे गुण '+r.score+'/'+r.total+'! तुम्ही किती मिळवता?')+'\n'+location.origin+'/daily';
 }
 async function share(){
   const text=shareText();try{if(navigator.share){await navigator.share({text});return;}}catch(e){if(e.name==='AbortError')return;}
@@ -89,6 +89,6 @@ function saveDailyCards(){
  const r=daily.result;if(!r)return;try{
  const cards=r.results.slice(0,3).map(q=>({en:q.en,mr:q.mr,explanation_en:q.explanation_en,explanation_mr:q.explanation_mr,source:q.source}));
  localStorage.setItem('spardha_public_review_v1',JSON.stringify({saved_at:r.date,cards}));
- byId('dailyStatus').textContent=tr('Public review cards saved on this device. Open SpardhaAI offline to review or clear them.','सार्वजनिक उजळणी कार्डे या डिव्हाइसवर जतन केली. ऑफलाइन SpardhaAI उघडून पहा किंवा हटवा.');
+ byId('dailyStatus').textContent=tr('Public review cards saved on this device. Open Mentrix offline to review or clear them.','सार्वजनिक उजळणी कार्डे या डिव्हाइसवर जतन केली. ऑफलाइन Mentrix उघडून पहा किंवा हटवा.');
  }catch{byId('dailyStatus').textContent=tr('Unable to save on this device.','या डिव्हाइसवर जतन करता आले नाही.');}
 }

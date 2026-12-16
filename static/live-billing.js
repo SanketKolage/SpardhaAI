@@ -21,7 +21,7 @@ async function liveCheckout(plan,policy){
   const o=await api('/billing/live/order','POST',{plan,accepted_terms:true,policy_version:policy});
   if(o.mode!=='live'||!o.key_id.startsWith('rzp_live_'))throw Error('Live checkout configuration mismatch');
   if(!window.Razorpay)await new Promise((resolve,reject)=>{let x=document.createElement('script');x.src='https://checkout.razorpay.com/v1/checkout.js';x.onload=resolve;x.onerror=reject;document.head.appendChild(x)});
-  const checkout=new Razorpay({key:o.key_id,order_id:o.order_id,amount:o.amount,currency:'INR',name:'SpardhaAI',description:plan+' · 30 days · no automatic renewal',handler:async function(r){
+  const checkout=new Razorpay({key:o.key_id,order_id:o.order_id,amount:o.amount,currency:'INR',name:'Mentrix',description:plan+' · 30 days · no automatic renewal',handler:async function(r){
     try{const result=await api('/billing/live/verify','POST',{order_id:o.order_id,payment_id:r.razorpay_payment_id,signature:r.razorpay_signature});
       S.me=await api('/me');
       alert(result.paid?L('Payment recorded. See access dates in history.','देयक नोंदले. प्रवेशाच्या तारखा इतिहासात पहा.'):L('Payment requires support review. Check history.','देयक तपासणी आवश्यक. इतिहास पहा.'));

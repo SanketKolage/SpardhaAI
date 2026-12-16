@@ -61,7 +61,7 @@ async function openReviewBank(key){
       <label class="task"><input type="checkbox" name="paper" required> ${L('I inspected the original paper and booklet.','मी मूळ प्रश्नपत्रिका व संच तपासला.')}</label>
       <label class="task"><input type="checkbox" name="text" required> ${L('I checked both languages and all four options.','मी दोन्ही भाषा व चारही पर्याय तपासले.')}</label>
       <label class="task"><input type="checkbox" name="key" required> ${L('I verified the final official answer key and correct option.','मी अधिकृत अंतिम उत्तरतालिका व योग्य पर्याय तपासला.')}</label>
-      <label class="task"><input type="checkbox" name="rights" required> ${L('I confirm SpardhaAI may use this material commercially.','SpardhaAI या सामग्रीचा व्यावसायिक वापर करू शकते याची मी खात्री करतो.')}</label>
+      <label class="task"><input type="checkbox" name="rights" required> ${L('I confirm Mentrix may use this material commercially.','Mentrix या सामग्रीचा व्यावसायिक वापर करू शकते याची मी खात्री करतो.')}</label>
       ${item.has_diagram?`<label class="task"><input type="checkbox" name="diagram" required> ${L('I checked the diagram against the original.','मी आकृती मूळ प्रश्नपत्रिकेशी तपासली.')}</label>`:''}
       <div class="field"><label>${L('Official MPSC key document reference','आयोगाच्या अधिकृत उत्तरतालिकेचा संदर्भ')} ${direct?'('+L('optional','ऐच्छिक')+')':'('+L('required','आवश्यक')+')'}</label><input type="url" class="input" name="reference" placeholder="https://mpsc.gov.in/..." ${direct?'':'required'}></div>
       <button class="btn" type="submit">${L('Approve and publish this question','हा प्रश्न मंजूर करून प्रकाशित करा')}</button></form>`}`;
