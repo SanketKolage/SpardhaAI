@@ -1,4 +1,4 @@
-# SpardhaAI
+# Mentrix (formerly SpardhaAI)
 
 An independently deployable **Marathi + English MPSC preparation beta**. No ChatGPT hosting dependency. Built with FastAPI, SQLAlchemy, vanilla JavaScript and CSS; works without a paid frontend build service.
 
@@ -61,3 +61,6 @@ See [the updated launch checklist](docs/LAUNCH.md) for the private review-bank w
 
 ### 0.9 — source evidence and operations
 Structured private Talathi candidate identity/dedup, explicit final-key approval, persistent rate limiting, account data export/closure, operations panel, PostgreSQL regression and synthetic dump/restore drill. Private content is never committed and owner approval is required. See [Operations](docs/OPERATIONS.md) and [Launch](docs/LAUNCH.md).
+
+### Mentrix web release (0.14.17)
+The existing repository, database, API URLs, session storage and payment configuration are intentionally preserved. The public brand is Mentrix; the tutor is named Mivo. The original generated illustration and supplied logo are stored locally, with no third-party image dependency. Tutor chat export is an explicit local download; prompt shortcuts do not send messages. Focus timing uses the browser clock while navigating and is reset when the account changes or the page reloads. No new external services, charges or live billing settings are introduced.

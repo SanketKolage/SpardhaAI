@@ -1,8 +1,8 @@
 'use strict';
 // Cache only the offline fallback and its public static assets. Never cache
 // signed-in pages, API requests, payment data, answer keys, or third-party URLs.
-const CACHE='spardha-offline-0.14.16';
-const OFFLINE=['/static/offline.html','/static/offline.js','/static/icon-192.svg'];
+const CACHE='spardha-offline-0.14.17';
+const OFFLINE=['/static/offline.html','/static/offline.js','/static/mentrix-icon-192.png'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(OFFLINE))));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('spardha-offline-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',event=>{

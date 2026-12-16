@@ -177,8 +177,8 @@ p.sub{font-size:14px;margin:0 0 24px}
 .auth-footer a{text-decoration:none;color:#626981}
 .auth-footer a:hover{text-decoration:underline}
 .auth-footer .studio-icon{width:13px;height:13px}
-.auth-visual{position:relative;overflow:hidden;min-height:620px;background:#242655 url('/static/auth-study.webp') center 44%/cover no-repeat;border-radius:24px;display:flex;flex-direction:column;justify-content:flex-end;padding:35px;color:white;isolation:isolate}
-.auth-visual:before{content:'';position:absolute;inset:0;background:linear-gradient(180deg,#1b1c44 0%,#1b1c4420 29%,#191b5020 43%,#141735b5 75%,#151739ed 100%);z-index:-1}
+.auth-visual{position:relative;overflow:hidden;min-height:620px;background:#242655 url('/static/mentrix-hero.webp') center 35%/cover no-repeat;border-radius:24px;display:flex;flex-direction:column;justify-content:flex-end;padding:35px;color:white;isolation:isolate}
+.auth-visual:before{content:'';position:absolute;inset:0;background:linear-gradient(180deg,transparent 30%,#100b4c08 50%,#110b4c8c 70%,#100c4be8 100%);z-index:-1}
 .auth-visual-copy h2{font-size:clamp(29px,3.55vw,52px);line-height:1.13;letter-spacing:-1.7px;margin:13px 0 10px;white-space:pre-line}
 .auth-visual-copy p{color:#edecf9;font-size:15px;margin:0 0 25px}
 .auth-visual-kicker{font-size:11px;font-weight:700;letter-spacing:2px}
@@ -191,3 +191,85 @@ p.sub{font-size:14px;margin:0 0 24px}
 @media(max-width:720px){.sidebar{display:none}.mobilehead{padding:12px 16px;gap:10px;position:sticky;top:0}.mobilehead .brand{font-size:21px}.mobilehead .brandmark{width:33px;height:33px;font-size:17px;border-radius:10px;margin-right:7px}.mobilehead select{width:48%;font-size:12px;color:var(--ink);padding:8px}.topbar{height:auto;padding:11px 17px;gap:8px}.topbar .topbar-title{font-size:14px}.topright{gap:8px}.workspace-search{display:none}.avatar{width:33px;height:33px}.lang{padding:5px 7px}.content{padding:20px 16px 85px}.studio-greeting{align-items:flex-start}.studio-greeting h1{font-size:24px}.studio-greeting .sub{font-size:12px}.studio-greeting .btn{font-size:11px;padding:8px}.studio-greeting .btn svg{display:none}.studio-stats{gap:10px}.studio-stat{padding:12px;min-height:75px}.studio-stat .muted{font-size:11px}.studio-stat strong{font-size:22px}.dashboard-banner{padding:20px;min-height:160px}.dashboard-banner h2{font-size:20px}.dashboard-banner p{font-size:12px}.dashboard-banner>div:first-child{max-width:81%}.banner-art{opacity:.5;right:8px}.studio-actions{gap:8px;grid-template-columns:repeat(3,minmax(0,1fr))}.studio-action{padding:11px 9px;gap:5px}.studio-action .studio-tile{width:35px;height:35px}.studio-action .studio-tile svg{width:19px;height:19px}.studio-action strong{font-size:12px;line-height:1.3}.studio-action small{font-size:10px;padding:0}.studio-action-arrow{position:static;margin-top:auto}.studio-action-arrow svg{width:14px}.sectionline{margin-top:20px}.card{padding:17px}.studio-stat{padding:12px}.studio-action{padding:11px 9px}.activity-chart{gap:6px}.quiz-filter-grid{gap:0 12px}.quiz-filter-grid .field{margin:8px 0}.quiz-filter-grid .field label{font-size:12px}.quiz-filter-grid select{font-size:13px;padding:9px}.mobile-bottom button{color:#687087;padding:7px 2px;font-size:10px}.mobile-bottom button .studio-icon{width:21px;height:21px}.mobile-bottom button span{font-size:10px;line-height:1.25}.mobile-bottom button[aria-current=page]{background:#eeedfd;color:var(--brand-dark)}.chat{height:43vh}.footer span{display:none}.footer a{display:block}.studio-pricing{gap:12px}.studio-auth .auth-center{padding:24px 0}}
 @media(max-width:360px){.quiz-filter-grid{grid-template-columns:1fr}.studio-greeting{flex-wrap:wrap}.studio-stat{gap:6px}.studio-stat .studio-tile{width:30px;height:30px}.auth-main{padding:20px}.studio-actions{grid-template-columns:1fr}.studio-action{display:grid;grid-template-columns:36px 1fr 16px;align-items:center}.studio-action strong{margin:0}.studio-action small{grid-column:2;grid-row:2}.studio-action-arrow{grid-column:3;grid-row:1}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+
+/* Mentrix brand and Mivo — original assets, shared with the daily challenge. */
+.mentrix-brand{width:190px;max-width:100%;letter-spacing:0}
+.mentrix-brand img{display:block;width:100%;height:auto;object-fit:contain}
+.sidebar .mentrix-brand{width:205px;max-width:calc(100% - 12px);margin:5px 6px 20px}
+.auth-top .mentrix-brand{width:252px;max-width:100%}
+.mobilehead .mentrix-brand{width:150px;max-width:44%}
+.daily-head .mentrix-brand{width:180px}
+.auth-visual{background-color:#100c4b}
+.mentor-card{padding:0;overflow:hidden;border-radius:18px;}
+.mentor-header{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:20px 24px 10px;flex-wrap:wrap}
+.mentor-profile{display:flex;align-items:center;gap:13px}
+.mentor-avatar{width:46px;height:46px;object-fit:cover;border-radius:16px;background:#e8e5fb;flex:none;border:1px solid #ded9fd}
+.mentor-profile .mentor-avatar{width:58px;height:58px;border-radius:19px}
+.mentor-profile h2{font-size:22px;margin:0;letter-spacing:-.5px}
+.mentor-profile p{font-size:12px;color:var(--muted);margin:3px 0 0}
+.mentor-toolbar{display:flex;gap:8px;flex-wrap:wrap}
+.mentor-toolbar .btn{min-height:35px;font-size:12px;padding:8px 12px}
+.mentor-quota{padding:0 24px 12px;margin:0;color:var(--muted)}
+.mentor-chat.chat{margin:0;height:clamp(350px,54vh,640px);border:0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);border-radius:0;background:#f7f7fc;display:block;padding:24px;overflow:auto;scrollbar-width:thin;scrollbar-color:#cac6eb transparent}
+.mentor-welcome{max-width:610px;padding:17px 0;margin:auto;text-align:center;display:flex;flex-direction:column;align-items:center}
+.mentor-welcome .mentor-avatar{width:90px;height:90px;border-radius:28px;box-shadow:0 8px 25px #5047c82b;animation:mivo-float 3.5s ease-in-out infinite}
+.mentor-welcome-name{font-size:20px;margin:11px 0 1px;color:#363096}
+.mentor-role{color:var(--muted);font-size:12px}
+.mentor-welcome h2{font-size:clamp(20px,2.5vw,29px);margin:18px 0 5px;letter-spacing:-.7px}
+.mentor-welcome p{color:var(--muted);font-size:13px;margin:0 0 18px;max-width:450px;line-height:1.5}
+.mentor-prompts{display:grid;grid-template-columns:1fr 1fr;gap:9px;width:100%;text-align:left}
+.mentor-prompts button{background:#fff;color:var(--ink);border:1px solid #dfdcef;border-radius:12px;text-align:left;padding:12px 14px;min-width:0;display:grid;gap:5px;transition:background .18s,border-color .18s}
+.mentor-prompts button:hover{border-color:#8178e7;background:#f0eeff}
+.mentor-prompts strong{font-size:13px;color:#373096}
+.mentor-prompts span{font-size:12px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+.mentor-message{display:flex;align-items:flex-start;gap:11px;margin:0 0 20px}
+.mentor-message-body{min-width:0;max-width:min(84%,780px);display:flex;flex-direction:column;align-items:flex-start}
+.mentor-author{font-weight:700;color:#5b5875;font-size:12px;margin:0 0 5px}
+.mentor-message .bubble{margin:0;max-width:100%;width:fit-content;min-width:0;display:block;align-self:auto;background:#fff;border:1px solid #e4e1f0;border-radius:3px 16px 16px 16px;box-shadow:0 2px 6px #241b6a06;padding:14px 17px;font-size:14px;line-height:1.7}
+.mentor-message.student-message{justify-content:flex-end}
+.student-message .mentor-message-body{align-items:flex-end}
+.mentor-message .bubble.user{background:#5047c8;color:#fff;border:1px solid #5047c8;border-radius:16px 3px 16px 16px}
+.mentor-source-list{white-space:normal;border-top:1px solid var(--line);margin-top:12px;padding-top:10px;font-size:12px}
+.mentor-source-list ul{padding-left:18px;margin:5px 0 0}
+.mentor-source-list a{overflow-wrap:anywhere}
+.mentor-quotes{white-space:normal;line-height:1.55;padding:9px 10px;background:#f4f3fb;border-radius:7px;margin-top:10px}
+.mentor-quotes summary{cursor:pointer;font-weight:600}
+.mentor-mode{color:var(--muted);margin:10px 0 0;white-space:normal}
+.mentor-text-action{border:0;background:transparent;color:#534ab5;font-weight:600;font-size:12px;padding:7px 6px;min-height:30px}
+.mentor-thinking{display:flex;gap:5px;align-items:center;white-space:normal}
+.mentor-thinking span{border-radius:50%;background:#756be0;width:7px;height:7px;animation:mivo-think 1.25s ease infinite}
+.mentor-thinking span:nth-child(2){animation-delay:.15s}
+.mentor-thinking span:nth-child(3){animation-delay:.3s}
+.mentor-thinking small{color:var(--muted);margin-left:6px}
+@keyframes mivo-think{0%,65%,100%{transform:translateY(0);opacity:.55}35%{transform:translateY(-4px);opacity:1}}
+@keyframes mivo-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
+.mentor-composer{padding:14px 24px 17px}
+.mentor-card .mentor-form{display:flex;align-items:flex-end;gap:10px;margin:0}
+.mentor-question{flex:1;min-width:0;min-height:58px;max-height:180px;resize:vertical;line-height:1.5}
+.mentor-form .btn{min-height:47px;white-space:nowrap;flex:none}
+.mentor-consent{display:flex;align-items:flex-start;gap:8px;margin:11px 0 0;line-height:1.5}
+.mentor-consent input{margin:3px 0 0;flex:none}
+.mentor-hint{margin:8px 0 0}
+.mentor-action-status:empty{display:none}
+.mentor-action-status{margin:8px 0 0;color:var(--brand-dark)}
+.focus-card{margin-top:18px;display:flex;gap:24px;justify-content:space-between;align-items:center}
+.focus-card h2{margin:0 0 8px}.focus-card .select{display:block;max-width:155px;margin-top:5px}
+.focus-clock{min-width:210px;text-align:center;background:#f0edfe;padding:15px 20px;border-radius:16px}
+.focus-time{font-size:clamp(35px,4vw,52px);font-weight:750;color:#4036ad;letter-spacing:-2px;font-variant-numeric:tabular-nums;line-height:1.1;margin-bottom:10px}
+.focus-actions{display:flex;justify-content:center;gap:8px}
+.focus-clock #focus-status:not(:empty){margin-top:7px}
+@media(max-width:600px){
+ .mentor-header{padding:16px 14px 9px;gap:10px}
+ .mentor-toolbar .btn{font-size:11px;min-height:38px;padding:7px 10px}
+ .mentor-quota{padding:0 14px 10px}
+ .mentor-chat.chat{padding:16px 10px;height:clamp(330px,52dvh,520px)}
+ .mentor-message{gap:7px}.mentor-message .mentor-avatar{width:31px;height:31px;border-radius:10px}
+ .mentor-message-body{max-width:calc(100% - 40px)}.student-message .mentor-message-body{max-width:90%}
+ .mentor-message .bubble{padding:11px 12px;font-size:13px}
+ .mentor-welcome{padding:10px 3px}.mentor-welcome .mentor-avatar{width:72px;height:72px;border-radius:22px}
+ .mentor-prompts{grid-template-columns:1fr}.mentor-prompts button{padding:10px 12px}
+ .mentor-composer{padding:12px}.mentor-card .mentor-form{flex-wrap:nowrap}.mentor-form .btn{padding:9px 11px}
+ .focus-card{flex-direction:column;align-items:stretch;gap:14px}.focus-clock{min-width:0}
+ .daily-head .mentrix-brand{width:140px}.auth-top .mentrix-brand{width:225px}
+}
+@media(prefers-reduced-motion:reduce){.mentor-welcome .mentor-avatar,.mentor-thinking span{animation:none}.mentor-prompts button{transition:none}}
