@@ -19,6 +19,8 @@ jobs:
       - run: pip install -r requirements.txt playwright
       - run: python -m compileall -q app
       - run: node --check static/app.js
+      - run: node --check static/studio.js
+      - run: node scripts/test_studio_ui.js
       - run: node --check static/review-bank.js
       - run: node scripts/test_candidate_ui.js
       - run: node scripts/test_review_bank_ui.js
