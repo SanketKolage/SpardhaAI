@@ -1431,4 +1431,4 @@ def test_native_beta_checkout_blocked_and_web_unchanged(client):
         r=client.post('/api/billing/'+path,headers={**h,'User-Agent':'Android WebView SpardhaAIStudyBeta/1.0'},json={'plan':'premium'})
         assert r.status_code==403 and 'native study beta' in r.json()['detail']
     assert client.get('/api/me',headers={**h,'User-Agent':'Android WebView SpardhaAIStudyBeta/1.0'}).status_code==200
-    assert client.get('/api/health').json()['release']=='0.14.13'
+    assert client.get('/api/health').json()['release']==app.version
