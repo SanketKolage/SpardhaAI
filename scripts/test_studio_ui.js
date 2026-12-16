@@ -10,6 +10,7 @@ const context={console,Intl,Date,Math,document:{addEventListener(){},getElementB
 vm.createContext(context);vm.runInContext(fs.readFileSync('static/studio.js','utf8'),context);
 (async()=>{
  await context.studioDashboard(); assert(context.app.innerHTML.includes('&lt;Student&gt;'));assert(context.app.innerHTML.includes('80%'));assert(context.app.innerHTML.includes('110'));assert(context.app.innerHTML.includes('History'));assert.deepEqual(calls,['home']);
+ assert.equal(typeof context.studioOwnerSetup().catch,'function');
  context.studioFrame('<h1>Student page</h1>');assert(!context.app.innerHTML.includes('Beta'));assert(!context.app.innerHTML.includes("go('admin')"));assert(context.app.innerHTML.includes('workspaceSearch'));
  context.S.me.is_admin=true;context.studioFrame('Admin page');assert(context.app.innerHTML.includes("go('admin')"));
  context.S.me.is_admin=false;context.studioStudentPlans({plan:'free'});assert(context.app.innerHTML.includes('Coming soon'));assert(!context.app.innerHTML.includes('startCheckout'));assert(!context.app.innerHTML.includes('startRecurring'));

@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory() as d:
             if os.getenv('STUDIO_SCREENSHOT_DIR'):
                 page.screenshot(path=str(Path(os.environ['STUDIO_SCREENSHOT_DIR'])/'login.png'))
             expect(page.locator('.lang')).to_have_count(0)
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+2'),'Desktop auth overflow'
             expect(page.get_by_text('Free beta.',exact=False)).to_have_count(0)
             page.get_by_role('button',name='Forgot password?').click()
             expect(page.get_by_role('heading',name='Forgot your password?')).to_be_visible()
