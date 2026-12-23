@@ -35,7 +35,6 @@ def response_page(rows,limit,serialize):
 def export_account(v:Reauth,offset:int=0,limit:int=500,u=Depends(current_user),db=Depends(db_session)):
     u=authenticate(db,u,v.password);offset=max(0,offset);limit=min(500,max(1,limit))
     from .live_billing import LiveOrder,order_public,mode,active_order
-    from .live_recurring import LiveAgreement,LiveCharge
     sub=db.query(Subscription).filter_by(user_id=u.id).first()
     live=active_order(db,u.id)
     result={'profile':{'name':u.name,'email':u.email,'created_at':iso(u.created_at),'email_verified':bool(db.get(AccountVerification,u.id))},
@@ -47,8 +46,6 @@ def export_account(v:Reauth,offset:int=0,limit:int=500,u=Depends(current_user),d
       'mocks':(db.query(MockSession).filter_by(user_id=u.id).order_by(MockSession.id),lambda x:{'id':x.id,'exam':x.exam,'started':iso(x.started),'submitted':iso(x.submitted),'result':{k:v for k,v in json.loads(x.result or '{}').items() if k in ('score','correct','answered','total','expired','accuracy')}}),
       'mock_answers':(db.query(MockAnswer).join(MockSession,MockSession.id==MockAnswer.mock_id).filter(MockSession.user_id==u.id).order_by(MockAnswer.id),lambda x:{'mock_id':x.mock_id,'question_id':x.question_id,'selected':x.selected}),
       'live_orders':(db.query(LiveOrder).filter_by(user_id=u.id).order_by(LiveOrder.created_at,LiveOrder.id),order_public),
-      'live_agreements':(db.query(LiveAgreement).filter_by(user_id=u.id).order_by(LiveAgreement.created_at,LiveAgreement.id),lambda x:{'plan':x.plan,'status':x.status,'cancel_at_period_end':x.cancel_at_period_end,'last_cycle_end':iso(x.last_cycle_end)}),
-      'live_subscription_charges':(db.query(LiveCharge).join(LiveAgreement,LiveAgreement.id==LiveCharge.agreement_id).filter(LiveAgreement.user_id==u.id).order_by(LiveCharge.created_at,LiveCharge.payment_id),lambda x:{'amount':x.amount,'cycle_end':iso(x.cycle_end),'created_at':iso(x.created_at)}),
       'test_orders':(db.query(PaymentOrder).filter_by(user_id=u.id).order_by(PaymentOrder.created_at,PaymentOrder.id),lambda x:{'plan':x.plan,'amount':x.amount,'paid':bool(x.payment_id),'created_at':iso(x.created_at),'expires_at':iso(x.expires_at)}),
       'test_agreements':(db.query(RecurringAgreement).filter_by(user_id=u.id).order_by(RecurringAgreement.id),lambda x:{'plan':x.plan,'status':x.status,'last_cycle_end':iso(x.last_cycle_end)}),
     }
@@ -61,8 +58,6 @@ def close_account(v:CloseRequest,u=Depends(current_user),db=Depends(db_session))
     if v.confirmation!='CLOSE':raise HTTPException(422,'Type CLOSE to confirm account closure')
     u=authenticate(db,u,v.password)
     if u.is_admin:raise HTTPException(409,'Owner/admin accounts require an independently authorized administrator transfer')
-    from .live_recurring import cancel_open_agreements
-    cancel_open_agreements(db,u.id)
     if db.query(RecurringAgreement).filter(RecurringAgreement.user_id==u.id,RecurringAgreement.status.notin_(CLOSED)).first():raise HTTPException(409,'Cancel the test renewal agreement before closing your account')
     # Retain pseudonymous payment ledgers and system audit records.
     ids=db.query(MockSession.id).filter_by(user_id=u.id)

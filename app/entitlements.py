@@ -14,9 +14,6 @@ def day_start_utc():
     return datetime.now(IST).replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)
 def active_plan(db,user_id):
     from .live_billing import mode,active_order,has_live_history
-    from .live_recurring import active_agreement
-    live_recurring=active_agreement(db,user_id)
-    if live_recurring:return live_recurring.plan
     live=active_order(db,user_id)
     if live:return live.plan
     if mode()=='live' or has_live_history(db,user_id):return 'free'

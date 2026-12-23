@@ -4,7 +4,7 @@
 - Independent FastAPI/SQLAlchemy application and bilingual responsive frontend, deployed via the connected Render service. GitHub Actions runs API regression and Chromium smoke tests.
 - Student auth, student-isolated practice/attempts, mock tests, analytics, planner, admin moderation, official-updates feed with freshness/error information.
 - CPU-only hybrid retrieval (BM25 + hashed character-vector ranking), exact reviewed question retrieval and bounded arithmetic. This is an extractive tutor, not an offline generative LLM. Diagram questions are excluded from text-only answer retrieval. Remote Gemini/OpenAI/embeddings remain explicit opt-in and may cost money.
-- Test-mode Razorpay orders and subscriptions, plus a separate live monthly Razorpay subscription path (Premium ₹149/month, Pro ₹299/month) with signed webhook reconciliation, cycle-end cancellation, and server-enforced entitlements. Live checkout remains fail-closed behind merchant, plan, policy, content, database, backup, email, and explicit owner launch gates. Free/Premium/Pro limits are respectively 20/60/100 questions per session, 2/5/15 mocks per day and 5/30/80 tutor questions per day, reset at midnight IST.
+- Test-mode Razorpay orders, signed webhook/capture checks, recurring test subscription lifecycle and server-enforced plan entitlements. No live payments. Free/Premium/Pro limits are respectively 20/60/100 questions per session, 2/5/15 mocks per day and 5/30/80 tutor questions per day, reset at midnight IST.
 - Reviewed questions are the default. Illustrative content is separate and opt-in. The existence of a draft, hash, or answer-key match does not make it reviewed.
 
 ## Review prepared MPSC content (owner only)
@@ -23,7 +23,7 @@ Offline regeneration: `python scripts/prepare_review_bank.py /private/SpardhaAI-
 - [ ] Verified transactional email sender and account-recovery delivery test; configure `RESEND_API_KEY`, `SMTP_FROM`, HTTPS `APP_PUBLIC_URL`. Enable `REQUIRE_VERIFIED_EMAIL=true` only after successful email delivery and user-access migration.
 - [ ] Independently confirm owner account access and audit administrators, security and privacy (including consent, deletion, retention), accessibility, terms and refund policy.
 - [ ] Owner explicitly approves any external generative AI provider and cost controls. Local extractive tutor works with verified content without API keys; paid inference is not enabled by this release.
-- [ ] Razorpay test credentials/webhook/plan IDs configured via secret manager; run actual test checkout, renewal, cancellation and refund. Configure separate live Premium/Pro monthly Plans and webhook events using [LIVE-PAYMENTS.md](LIVE-PAYMENTS.md). Owner approval, compliant policies, merchant onboarding and every live readiness gate are required before charging money. Never substitute live keys.
+- [ ] Razorpay test credentials/webhook/plan IDs configured via secret manager; run actual test checkout, renew, cancel and refund. Owner approval, compliant policies, merchant onboarding and a separately reviewed live-payment release are required before charging money. Never substitute live keys.
 - [ ] Confirm official news sources, timestamps and refresh logs. Refresh starts at startup and runs while the free web service is awake; continuous delivery is not guaranteed without an always-on scheduler.
 - [ ] Confirm production capacity and backup/restore retention with the owner. Isolated regression and PostgreSQL backup/restore tests are automated; these are not an independent penetration test or production capacity SLA.
 

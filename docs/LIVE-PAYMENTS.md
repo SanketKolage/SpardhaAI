@@ -1,10 +1,10 @@
-# Razorpay live launch runbook — Mentrix monthly subscriptions
+# Razorpay live launch runbook — SpardhaAI 0.12.2
 
-Live recurring subscriptions use separate agreement and charge ledgers and merchant
-credentials; test-only records cannot become real paid entitlement. Premium is
-₹149/month and Pro is ₹299/month. Razorpay renews each plan monthly until canceled.
-Cancellation stops future renewals at the cycle end; access remains through the
-verified paid period. The legacy one-time live route is disabled by default.
+Live integration uses a separate ledger and merchant credentials; existing test-only
+purchase and subscription records cannot become real paid entitlement. Live sales
+are prepaid **30-day access**, Premium ₹149 or Pro ₹299, one-time payment, no
+automatic renewal. Purchased access queues after an existing paid period. Live
+autopay is intentionally unavailable; test recurring functionality remains separate.
 No raw payment card credentials are collected. Refund initiation remains a
 merchant Dashboard action, with provider-confirmed refund reconciliation.
 
@@ -35,16 +35,9 @@ merchant Dashboard action, with provider-confirmed refund reconciliation.
    Confirm availability and content rights. Gate checks content count, but doesn't
    independently certify correctness or commercial rights.
 6. In Razorpay Dashboard switch to Live Mode to generate live API credentials.
-   Create separate live Razorpay Plans: Premium INR 14900 paise, monthly interval 1;
-   Pro INR 29900 paise, monthly interval 1. Put their `plan_...` IDs in
-   RAZORPAY_LIVE_PREMIUM_PLAN_ID and RAZORPAY_LIVE_PRO_PLAN_ID. The application
-   reads each plan and fails closed unless frequency, currency and amount match.
    Configure automatic payment capture; use the live webhook URL
    https://spardhaai-api-pueo.onrender.com/api/billing/live/webhook with a unique
-   live webhook secret and events payment.captured, refund.processed,
-   subscription.authenticated, subscription.activated, subscription.charged,
-   subscription.cancelled, subscription.completed, subscription.halted,
-   subscription.pending, subscription.paused and subscription.resumed.
+   live webhook secret and events payment.captured and refund.processed.
    Test-mode webhook stays /api/billing/webhook. Use different secrets.
 7. Set owner-controlled settings in **Render service → Environment**, not code,
    logs, browser chat or client JS:
@@ -53,9 +46,6 @@ merchant Dashboard action, with provider-confirmed refund reconciliation.
    RAZORPAY_LIVE_KEY_ID=rzp_live_...
    RAZORPAY_LIVE_KEY_SECRET=<provider secret>
    RAZORPAY_LIVE_WEBHOOK_SECRET=<unique live webhook secret>
-   RAZORPAY_LIVE_PREMIUM_PLAN_ID=plan_<live premium monthly plan>
-   RAZORPAY_LIVE_PRO_PLAN_ID=plan_<live pro monthly plan>
-   LIVE_SUBSCRIPTION_TOTAL_COUNT=120
    BILLING_MERCHANT_NAME=<public legal merchant name>
    BILLING_MERCHANT_ADDRESS=<public business contact address>
    BILLING_SUPPORT_EMAIL=<public support mailbox>
@@ -69,7 +59,7 @@ merchant Dashboard action, with provider-confirmed refund reconciliation.
    is actually done. In Admin → Live payment launch readiness confirm checks.
    Finally explicitly enable ENABLE_LIVE_CHECKOUT=true only when prepared
    to accept real customer money. It is the emergency purchase kill switch.
-   Keep ENABLE_LEGACY_LIVE_PREPAID unset or false. Always leave mode live and reconciliation credentials configured after
+   Always leave mode live and reconciliation credentials configured after
    any live sale; switching off new sales does not disable payment/refund
    reconciliation or revoke purchased access.
 8. After explicit owner activation, observe the first real customer payment
@@ -93,8 +83,8 @@ start/end; owner support must resolve any gap. Accounts closed before captured
 payment are flagged for support review, not silently granted access.
 
 ## Limits
-Recurring live debits require actual merchant activation, plan configuration,
-settlement, email delivery and provider test checkout. These remain owner/credential-dependent.
+No recurring live debits; actual merchant activation, settlement, email
+delivery, provider test checkout and refund remain owner/credential-dependent.
 A code regression with mocked Razorpay is not merchant acceptance testing.
 Free infrastructure can sleep and has quotas; monitor delivery and backups.
 Confirm commercial use and capacity before launch. No payment credentials,

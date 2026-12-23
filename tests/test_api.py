@@ -823,7 +823,6 @@ def test_live_capture_reconcile_refund_and_mode_separation(client,monkeypatch):
     monkeypatch.setenv('RAZORPAY_LIVE_KEY_ID','rzp_live_SyntheticTestOnly')
     monkeypatch.setenv('RAZORPAY_LIVE_KEY_SECRET','synthetic-secret')
     monkeypatch.setenv('RAZORPAY_LIVE_WEBHOOK_SECRET','synthetic-webhook')
-    monkeypatch.setenv('ENABLE_LEGACY_LIVE_PREPAID','true')  # Preserve coverage of the retired compatibility API.
     monkeypatch.setattr(live_billing,'gates',lambda db:{'ready':True,'checks':{},'mode':'live','reviewed_questions':100,'minimum_reviewed_questions':100})
     payments={};orders={};calls=[]
     def provider(path,payload=None):
@@ -910,57 +909,7 @@ def test_live_capture_reconcile_refund_and_mode_separation(client,monkeypatch):
     assert client.post('/api/billing/order',headers=h,json={'plan':'premium'}).status_code==403
     assert client.post('/api/billing/recurring',headers=h,json={'plan':'premium'}).status_code==403
 
-def test_live_monthly_subscription_authorization_charge_and_cancel(client,monkeypatch):
-    import hmac,hashlib
-    from datetime import datetime,timezone,timedelta
-    from app import live_billing
-    from app.accounts import AccountVerification
-    from app.main import Subscription
-    from app.live_recurring import LiveAgreement,LiveCharge
-    h=reg(client,'monthlybuyer@example.com')
-    monkeypatch.setenv('SPARDHAAI_PAYMENT_MODE','live')
-    monkeypatch.setenv('RAZORPAY_LIVE_KEY_ID','rzp_live_SyntheticTestOnly')
-    monkeypatch.setenv('RAZORPAY_LIVE_KEY_SECRET','synthetic-secret')
-    monkeypatch.setenv('RAZORPAY_LIVE_WEBHOOK_SECRET','synthetic-webhook')
-    monkeypatch.setenv('RAZORPAY_LIVE_PREMIUM_PLAN_ID','plan_MonthlyPremium')
-    monkeypatch.setattr(live_billing,'gates',lambda db:{'ready':True,'checks':{},'mode':'live','reviewed_questions':100,'minimum_reviewed_questions':100})
-    now=int(datetime.now(timezone.utc).timestamp());provider_sub={};provider_pay={};created=[]
-    def provider(path,payload=None):
-        if path=='plans/plan_MonthlyPremium':return {'id':'plan_MonthlyPremium','period':'monthly','interval':1,'item':{'amount':14900,'currency':'INR'}}
-        if path=='subscriptions':
-            created.append(payload);provider_sub.update(id='sub_MonthlyExample',plan_id=payload['plan_id'],status='created',current_end=now+30*86400)
-            return dict(provider_sub)
-        if path=='subscriptions/sub_MonthlyExample/cancel':
-            provider_sub['status']='active';provider_sub['cancel_at_cycle_end']=True;return dict(provider_sub)
-        if path=='subscriptions/sub_MonthlyExample':return dict(provider_sub)
-        if path=='payments/pay_MonthlyExample':return dict(provider_pay)
-        raise AssertionError(path)
-    monkeypatch.setattr(live_billing,'provider',provider)
-    with SessionLocal() as db:
-        uid=db.query(User).filter_by(email='monthlybuyer@example.com').one().id
-        db.add(AccountVerification(user_id=uid,verified_at=datetime.utcnow()))
-        db.query(Subscription).filter_by(user_id=uid).one()
-        db.commit()
-    policy=live_billing.POLICY_VERSION
-    response=client.post('/api/billing/live/recurring',headers=h,json={'plan':'premium','accepted_terms':True,'policy_version':policy})
-    assert response.status_code==200,response.text
-    assert created[0]['total_count']==120 and created[0]['plan_id']=='plan_MonthlyPremium'
-    assert client.get('/api/billing/status',headers=h).json()['active'] is False
-    assert client.get('/api/billing/live/recurring',headers=h).json()['agreements'][0]['status']=='created'
-    provider_pay.update(id='pay_MonthlyExample',subscription_id='sub_MonthlyExample',status='captured',amount=14900,currency='INR')
-    event={'event':'subscription.charged','payload':{'subscription':{'entity':dict(provider_sub)},'payment':{'entity':{'id':'pay_MonthlyExample'}}}}
-    raw=json.dumps(event).encode()
-    sent=client.post('/api/billing/live/webhook',content=raw,headers={'X-Razorpay-Signature':hmac.new(b'synthetic-webhook',raw,hashlib.sha256).hexdigest(),'X-Razorpay-Event-Id':'evt_monthly_charge'})
-    assert sent.status_code==200,sent.text
-    status=client.get('/api/billing/status',headers=h).json()
-    assert status['active'] and status['plan']=='premium' and status['billing_type']=='monthly_recurring'
-    assert len(client.get('/api/billing/live/recurring',headers=h).json()['charges'])==1
-    canceled=client.post('/api/billing/live/recurring/sub_MonthlyExample/cancel',headers=h,json={})
-    assert canceled.status_code==200 and canceled.json()['cancel_at_period_end'] is True
-    with SessionLocal() as db:
-        agreement=db.get(LiveAgreement,'sub_MonthlyExample')
-        assert agreement.cancel_at_period_end and agreement.policy_version==policy
-        assert db.get(LiveCharge,'pay_MonthlyExample') is not None
+
 def test_public_daily_challenge_uses_reviewed_content_and_grades_without_account(client, monkeypatch):
     from app import daily_challenge
     from app.question_generation import PREFIX
@@ -1375,24 +1324,18 @@ def test_read_only_live_credentials_probe_and_rotation(client,monkeypatch):
     monkeypatch.setenv('RAZORPAY_LIVE_KEY_ID','rzp_live_SyntheticOnly')
     monkeypatch.setenv('RAZORPAY_LIVE_KEY_SECRET','live-key')
     monkeypatch.setenv('RAZORPAY_LIVE_WEBHOOK_SECRET','live-webhook')
-    monkeypatch.setenv('RAZORPAY_LIVE_PREMIUM_PLAN_ID','plan_Premium')
-    monkeypatch.setenv('RAZORPAY_LIVE_PRO_PLAN_ID','plan_Pro')
     calls=[]
     def mocked(path,payload=None):
         calls.append((path,payload))
-        if path=='orders?count=1':
-            assert payload is None
-            return {'entity':'collection','items':[{'id':'private-order-example','notes':{'private':'never-return'}}]}
-        plan=path.split('/')[-1]
-        amount=14900 if plan=='plan_Premium' else 29900
-        return {'id':plan,'period':'monthly','interval':1,'item':{'amount':amount,'currency':'INR'}}
+        assert path=='orders?count=1' and payload is None
+        return {'entity':'collection','items':[{'id':'private-order-example','notes':{'private':'never-return'}}]}
     monkeypatch.setattr(live_billing,'provider',mocked)
     path='/api/admin/billing/live-credentials-probe'
     assert client.post(path,headers=student).status_code==403
     assert client.get('/api/admin/billing/readiness',headers=owner).json()['checks']['live_api_probe_verified'] is False
     result=client.post(path,headers=owner).json()
     assert result['verified'] and result['category']=='read_only_api_verified'
-    assert calls[0]==('orders?count=1',None) and len(calls)==3
+    assert calls==[('orders?count=1',None)]
     assert 'private-order-example' not in json.dumps(result) and 'live-key' not in json.dumps(result)
     r=client.get('/api/admin/billing/readiness',headers=owner).json()
     assert r['checks']['live_api_probe_verified'] and r['checks']['test_credentials_separated']
