@@ -1,8 +1,4 @@
-"""Separate live Razorpay ledger, with checkout disabled until all launch gates pass.
-
-Manual, prepaid 30-day access. No recurring live mandates and no automatic refunds.
-Provider calls happen only from server; test tables/credentials are never used.
-"""
+"""Separate live Razorpay ledger and launch gates. New paid plans are monthly subscriptions."""
 import hashlib,hmac,json,os,re,secrets
 from datetime import datetime,timedelta
 from base64 import b64encode
@@ -16,7 +12,7 @@ from pydantic import BaseModel,Field
 from html import escape
 from .main import app,Base,engine,db_session,current_user,admin,User,Question,PRICES,VerifyPayment,ensure_schema,Audit,SECRET_KEY
 
-POLICY_VERSION='2026-12-14-v2'
+POLICY_VERSION='2026-12-22-v3'
 ORDER_ID=re.compile(r'^order_[A-Za-z0-9]{1,120}$')
 PAY_ID=re.compile(r'^pay_[A-Za-z0-9]{1,120}$')
 PAID=('paid','partially_refunded')
@@ -57,7 +53,8 @@ def test_credentials_separate():
 
 def probe_fingerprint():
     if not configured():return None
-    values=[os.getenv(k,'') for k in ('RAZORPAY_LIVE_KEY_ID','RAZORPAY_LIVE_KEY_SECRET','RAZORPAY_LIVE_WEBHOOK_SECRET')]
+    values=[os.getenv(k,'') for k in ('RAZORPAY_LIVE_KEY_ID','RAZORPAY_LIVE_KEY_SECRET','RAZORPAY_LIVE_WEBHOOK_SECRET',
+                                      'RAZORPAY_LIVE_PREMIUM_PLAN_ID','RAZORPAY_LIVE_PRO_PLAN_ID')]
     return hmac.new(SECRET_KEY.encode(),('live_credential_probe\0'+json.dumps(values)).encode(),hashlib.sha256).hexdigest()
 
 def live_probe_status(db):
@@ -75,8 +72,11 @@ def gates(db):
     p=merchant()
     # Support address is explicitly supplied by owner for PUBLIC display.
     reviewed=db.query(Question).filter(Question.reviewed.is_(True),~Question.source.in_(('Original illustrative sample; not official','Archived illustrative sample'))).count()
+    from .live_recurring import configured_plan_id
+    recurring_plans=all(configured_plan_id(p) for p in PRICES)
     checks={'live_mode_selected':mode()=='live','checkout_switch':flag('ENABLE_LIVE_CHECKOUT'),
             'live_credentials':configured(),'test_credentials_separated':test_credentials_separate(),
+            'live_subscription_plans_configured':recurring_plans,
             'live_api_probe_verified':live_probe_status(db)['verified'],'live_webhook_owner_configured':flag('RAZORPAY_LIVE_WEBHOOK_CONFIGURED'),
             'owner_launch_approved':flag('COMMERCIAL_LAUNCH_APPROVED'),
             'policies_approved':flag('PAYMENT_POLICIES_APPROVED'),
@@ -118,10 +118,16 @@ def live_history(db,uid):
     return [order_public(o) for o in db.query(LiveOrder).filter_by(user_id=uid).order_by(LiveOrder.created_at.desc()).limit(50)]
 def status(db,uid):
     from .accounts import AccountVerification
-    o=active_order(db,uid);ready=gates(db)['ready'];verified=bool(db.get(AccountVerification,uid))
-    return {'plan':o.plan if o else 'free','active':bool(o),'expires_at':iso(o.expires_at if o else None),'mode':'live',
+    from .live_recurring import active_agreement
+    agreement=active_agreement(db,uid);o=active_order(db,uid);ready=gates(db)['ready'];verified=bool(db.get(AccountVerification,uid))
+    active=bool(agreement or o)
+    plan=agreement.plan if agreement else o.plan if o else 'free'
+    expires=agreement.last_cycle_end if agreement else o.expires_at if o else None
+    return {'plan':plan,'active':active,'expires_at':iso(expires),'mode':'live',
+            'billing_type':'monthly_recurring' if agreement else 'legacy_prepaid' if o else 'none',
+            'cancel_at_period_end':bool(agreement and agreement.cancel_at_period_end),
             'checkout_available':ready and verified,'email_verified':verified,'policy_version':POLICY_VERSION,
-            'notice':'Live checkout available' if ready and verified else 'Verify your email' if ready else 'Live checkout not open'}
+            'notice':'Monthly subscription checkout available' if ready and verified else 'Verify your email' if ready else 'Live checkout not open'}
 
 class Purchase(BaseModel):
     plan:str
@@ -146,7 +152,18 @@ def live_credentials_probe(u=Depends(admin),db=Depends(db_session)):
         raise HTTPException(429,'Credential check rate limited; retry in a minute')
     try:
         response=provider('orders?count=1')
-        category='read_only_api_verified' if response.get('entity')=='collection' and isinstance(response.get('items'),list) else 'unexpected_provider_response'
+        api_ok=response.get('entity')=='collection' and isinstance(response.get('items'),list)
+        plans_ok=True
+        from .live_recurring import provider_plan_id
+        for plan,amount in PRICES.items():
+            pid=provider_plan_id(plan)
+            if not re.fullmatch(r'plan_[A-Za-z0-9]{1,120}',pid):
+                plans_ok=False;break
+            details=provider('plans/'+pid);item=details.get('item') if isinstance(details,dict) else None
+            if (details.get('id')!=pid or details.get('period')!='monthly' or details.get('interval')!=1
+                    or not isinstance(item,dict) or item.get('amount')!=amount or item.get('currency')!='INR'):
+                plans_ok=False;break
+        category='read_only_api_verified' if api_ok and plans_ok else 'monthly_plan_missing_or_mismatched' if api_ok else 'unexpected_provider_response'
     except HTTPException:
         category='provider_rejected_or_unreachable'
     db.add(Audit(actor_id=u.id,action='live_credential_probe',details=fingerprint+':'+category));db.commit()
@@ -168,6 +185,8 @@ def create(v:Purchase,u=Depends(current_user),db=Depends(db_session)):
     if v.plan not in PRICES:raise HTTPException(422,'Invalid plan')
     if not v.accepted_terms or v.policy_version!=POLICY_VERSION:raise HTTPException(422,'Accept the current payment terms first')
     if not gates(db)['ready']:raise HTTPException(503,'Live checkout is not open')
+    if not flag('ENABLE_LEGACY_LIVE_PREPAID'):
+        raise HTTPException(410,'Live prepaid checkout is retired. Use the monthly subscription plan.')
     db.query(User).filter_by(id=u.id).with_for_update().one()
     if not db.get(AccountVerification,u.id):raise HTTPException(403,'Verify your email before paying')
     # A double click/retry reuses the one pending order for 20 minutes.
@@ -264,6 +283,19 @@ def reconcile_order(v:ReconcileInput,u=Depends(current_user),db=Depends(db_sessi
 def process_event(db,eid,event):
     if db.get(LiveEvent,eid):return {'received':True,'duplicate':True}
     kind=event.get('event')
+    if isinstance(kind,str) and kind.startswith('subscription.'):
+        if kind not in ('subscription.charged','subscription.activated','subscription.authenticated','subscription.cancelled',
+                        'subscription.completed','subscription.halted','subscription.pending','subscription.paused','subscription.resumed'):
+            return {'received':True,'ignored':True}
+        from .live_recurring import reconcile_live_recurring
+        result=reconcile_live_recurring(db,event)
+        db.add(LiveEvent(id=eid,event_type=kind))
+        try:db.commit()
+        except IntegrityError:
+            db.rollback()
+            if db.get(LiveEvent,eid):return {'received':True,'duplicate':True}
+            raise HTTPException(503,'Subscription event could not be persisted; retry')
+        return result
     if kind not in ('payment.captured','refund.processed'):return {'received':True,'ignored':True}
     payload=event.get('payload')
     if not isinstance(payload,dict):raise HTTPException(400,'Invalid webhook payload')
@@ -313,8 +345,8 @@ def policies():
     p=merchant();approved=flag('PAYMENT_POLICIES_APPROVED') and bool(p['name'] and p['email'] and p['address'])
     contact='<p>'+escape(p['name'])+'<br>'+escape(p['address'])+'<br>'+escape(p['email'])+'</p>' if approved else '<p>Commercial checkout is not open; merchant contact details await owner confirmation.</p>'
     return HTMLResponse('''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mentrix | Payment and service policies</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/studio.css?v=mentrix1"><body><main style="max-width:850px;margin:auto;padding:24px"><p><a href="/">← Mentrix</a></p><h1>Service, payment and privacy policies / सेवा, देयक व गोपनीयता धोरण</h1><p>Version '''+POLICY_VERSION+(' · owner-approved' if approved else ' · Draft for owner review; live checkout closed')+'''</p>
-<h2>Service and delivery / सेवा व वितरण</h2><p>Mentrix (formerly SpardhaAI) is an independent MPSC preparation service, not affiliated with MPSC. Free study access remains available. Premium ₹149 and Pro ₹299 each purchase 30 days of digital access; prices shown at checkout are the amounts charged. Paid access begins after verified capture or, if a paid period already exists, after that period. Availability depends on the reviewed question bank and selected exam. No examination outcome is guaranteed. The tutor may be limited by available sources.</p><p>Mentrix ही स्वतंत्र MPSC अभ्यास सेवा आहे; आयोगाशी संलग्न नाही. मोफत अभ्यास उपलब्ध राहतो. Premium ₹149 व Pro ₹299 मध्ये प्रत्येकी ३० दिवसांचा डिजिटल प्रवेश मिळतो. पडताळलेल्या देयकानंतर किंवा चालू सशुल्क कालावधी संपल्यावर प्रवेश सुरू होतो. उपलब्ध प्रश्न व परीक्षेनुसार सराव मर्यादित असू शकतो. परीक्षेतील यशाची हमी नाही.</p>
-<h2>Payment, renewal and cancellation / देयक, नूतनीकरण व रद्द करणे</h2><p>Live payments use Razorpay hosted checkout. We do not collect card numbers, UPI PINs or banking credentials. These passes do not auto-renew. You may stop using the service at any time; no future charge occurs unless you choose to make another purchase.</p><p>प्रत्यक्ष देयक Razorpay च्या सुरक्षित चेकआउटद्वारे होते. कार्ड क्रमांक, UPI PIN किंवा बँक लॉगिन आम्ही घेत नाही. आपोआप नूतनीकरण होत नाही. पुन्हा खरेदी केल्याशिवाय पुढील शुल्क आकारले जाणार नाही.</p>
+<h2>Service and delivery / सेवा व वितरण</h2><p>Mentrix (formerly SpardhaAI) is an independent MPSC preparation service, not affiliated with MPSC. Free study access remains available. Premium ₹149/month and Pro ₹299/month are recurring monthly subscriptions billed by Razorpay; prices shown at checkout are the amounts charged per billing cycle. Paid access starts after Razorpay confirms the first captured subscription charge. Availability depends on the reviewed question bank and selected exam. No examination outcome is guaranteed. The tutor may be limited by available sources.</p><p>Mentrix ही स्वतंत्र MPSC अभ्यास सेवा आहे; आयोगाशी संलग्न नाही. मोफत अभ्यास उपलब्ध राहतो. Premium ₹149/महिना व Pro ₹299/महिना ही Razorpay द्वारे मासिक आकारली जाणारी सदस्यत्वे आहेत. चेकआउटवरील किंमत प्रत्येक मासिक बिलिंग चक्रासाठी आहे. Razorpay कडून पहिले देयक पडताळल्यानंतर सशुल्क प्रवेश सुरू होतो. परीक्षेतील यशाची हमी नाही.</p>
+<h2>Payment, renewal and cancellation / देयक, नूतनीकरण व रद्द करणे</h2><p>Live subscriptions use Razorpay hosted checkout. We do not collect card numbers, UPI PINs or banking credentials. When you subscribe, you authorize Razorpay to charge the selected plan monthly until you cancel or the subscription ends. You can request cancellation from Plan & Billing; cancellation is scheduled at the end of the current paid billing period, and no later renewal should be charged. Any authorization or first-cycle charge shown by Razorpay is presented before you confirm checkout.</p><p>प्रत्यक्ष सदस्यत्वासाठी Razorpay सुरक्षित चेकआउट वापरले जाते. कार्ड क्रमांक, UPI PIN किंवा बँक लॉगिन आम्ही घेत नाही. सदस्यत्व घेतल्यावर तुम्ही रद्द करेपर्यंत किंवा सदस्यत्व संपेपर्यंत निवडलेल्या योजनेचे मासिक शुल्क Razorpay द्वारे आकारण्यास संमती देता. Plan & Billing मधून रद्द करण्याची विनंती करता येते; चालू सशुल्क बिलिंग कालावधी संपल्यावर रद्द होईल आणि त्यानंतरचे नूतनीकरण शुल्क आकारले जाऊ नये.</p>
 <h2>Refunds and payment support / परतावा व देयक मदत</h2><p>For duplicate charges, payment without delivered access, or other refund requests, contact the merchant support address below with the order ID and description; never send payment secrets. The merchant reviews requests and applicable rights, confirms the outcome and, if granted, initiates the refund through the original payment provider. Bank processing timing depends on the payment method. A confirmed full refund ends access for that order; partial refunds are shown in history. Nothing here limits applicable consumer rights.</p><p>दुबार शुल्क, पैसे भरूनही प्रवेश न मिळणे किंवा इतर परतावा विनंतीसाठी ऑर्डर क्रमांक व समस्या खालील संपर्कावर कळवा; गोपनीय देयक माहिती पाठवू नका. व्यापारी विनंती तपासून पात्र परतावा मूळ देयक माध्यमातून करेल. बँक प्रक्रियेचा कालावधी माध्यमानुसार बदलतो. पूर्ण परताव्यानंतर त्या ऑर्डरचा प्रवेश संपतो. लागू ग्राहक हक्क अबाधित आहेत.</p>
 <h2>Privacy and accounts / गोपनीयता व खाते</h2><p>We store account information, learning progress, question attempts, payment order identifiers, entitlement dates and refund status to provide learning services, secure accounts and reconcile payments. Razorpay processes payment details under its own policies. Account export and closure are available in settings. Closure removes personal learning data and pseudonymizes the account; necessary payment records and backups may be retained for reconciliation, fraud prevention and applicable retention requirements. Contact the merchant for privacy or billing questions. Transactional email providers process your address and account links for verification or recovery. The default tutor uses local retrieval; only when you opt in may your study question and reviewed public excerpts be sent to a configured external AI provider, which may process data according to its own privacy terms. Do not include personal information or secrets in tutor prompts.</p><p>सेवा देण्यासाठी खाते माहिती, अभ्यास प्रगती, प्रश्न प्रयत्न, देयक ऑर्डर क्रमांक, प्रवेश कालावधी आणि परतावा स्थिती साठवली जाते. Razorpay स्वतःच्या धोरणानुसार देयक माहिती प्रक्रिया करते. सेटिंग्जमध्ये खाते निर्यात व बंद करण्याची सुविधा आहे. खाते बंद केल्यानंतर आवश्यक देयक नोंदी आणि बॅकअप संबंधित आवश्यकतांनुसार राखले जाऊ शकतात. ईमेल पडताळणी व खाते पुनर्प्राप्तीसाठी ईमेल सेवा वापरली जाते. शिक्षकाचा स्थानिक शोध डीफॉल्ट आहे; आपण परवानगी दिल्यासच अभ्यास प्रश्न व सार्वजनिक संदर्भ बाह्य AI सेवेकडे पाठवले जाऊ शकतात. वैयक्तिक किंवा गोपनीय माहिती देऊ नका.</p><h2>Merchant and support / व्यापारी व मदत</h2>'''+contact+'''</main></body></html>''')
 
@@ -326,4 +358,4 @@ def admin_orders(offset:int=0,limit:int=50,u=Depends(admin),db=Depends(db_sessio
 
 @app.get('/pricing',response_class=HTMLResponse)
 def public_pricing():
-    return HTMLResponse('''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mentrix | Pricing</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/studio.css?v=mentrix1"><body><main style="max-width:1000px;margin:auto;padding:24px"><p><a href="/">← Mentrix</a></p><h1>MPSC study plans / अभ्यास योजना</h1><p>Digital exam preparation in Marathi and English. Independent of MPSC. Live purchases require verified email and owner launch approval. Free study remains available.</p><div class="pricing"><div class="card"><h2>Free</h2><div class="price">₹0</div><p>Up to 20 questions per session, 2 mocks/day, 5 tutor prompts/day.</p></div><div class="card"><h2>Premium</h2><div class="price">₹149 <small>/ 30 days</small></div><p>Up to 60 questions per session, 5 mocks/day, 30 tutor prompts/day.</p></div><div class="card"><h2>Pro</h2><div class="price">₹299 <small>/ 30 days</small></div><p>Up to 100 questions per session, 15 mocks/day, 80 tutor prompts/day.</p></div></div><p>All figures are maximum usage allowances, not a promise that every exam has that many reviewed questions. No automatic renewal of live passes. Access is digital. <a href="/policies">Service, payment, refund and privacy policies / धोरणे</a></p><p><a href="/">Sign in or register / खाते तयार करा</a></p></main></body></html>''')
+    return HTMLResponse('''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mentrix | Pricing</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/studio.css?v=mentrix1"><body><main style="max-width:1000px;margin:auto;padding:24px"><p><a href="/">← Mentrix</a></p><h1>MPSC study plans / अभ्यास योजना</h1><p>Digital exam preparation in Marathi and English. Independent of MPSC. Live subscriptions require verified email and owner launch approval. Free study remains available.</p><div class="pricing"><div class="card"><h2>Free</h2><div class="price">₹0</div><p>Up to 20 questions per session, 2 mocks/day, 5 tutor prompts/day.</p></div><div class="card"><h2>Premium</h2><div class="price">₹149 <small>/ month</small></div><p>Up to 60 questions per session, 5 mocks/day, 30 tutor prompts/day.</p></div><div class="card"><h2>Pro</h2><div class="price">₹299 <small>/ month</small></div><p>Up to 100 questions per session, 15 mocks/day, 80 tutor prompts/day.</p></div></div><p>Paid plans renew monthly until cancelled. Cancel at the end of the current billing period. All figures are maximum usage allowances, not a promise that every exam has that many reviewed questions. Access is digital. <a href="/policies">Service, payment, refund and privacy policies / धोरणे</a></p><p><a href="/">Sign in or register / खाते तयार करा</a></p></main></body></html>''')

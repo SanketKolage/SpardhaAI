@@ -25,7 +25,7 @@ Environment variables in `.env` must be exported by your shell or loaded by your
 - Learning: Student-owned attempts and study plan, server-verified MCQ scoring and analytics.
 - Tutor: Default: CPU-only bilingual BM25 + sparse hashed character-vector similarity, rank fusion, reviewed source citations, exact reviewed MCQ answers, direct bounded arithmetic/percentage/average calculations, and evidence-aware abstention. No API keys or model weights required. External Gemini/OpenAI generation and optional remote embeddings remain off unless the owner explicitly enables ALLOW_BILLABLE_AI=true. See [release 0.7](docs/RELEASE-0.7.md).
 - Question bank: Explicit review gate, private owner-installed source-bound digest catalog for 683 prepared MPSC records, year-specific practice and mocks, diagram support, owner-only content review and immutable provenance. Private review JSON and its digest catalog are not committed.
-- Billing: Razorpay **TEST-only** orders; strict rzp_test key check, payment signature and captured payment status checked on server. Test-only recurring lifecycle and paid-plan entitlements; no live keys. Plan limits are server enforced, with daily quotas in IST.
+- Billing: Razorpay test orders/subscriptions and a separately gated live monthly subscription integration. Live checkout remains closed by default; monthly cycle charges are reconciled through signed webhooks before entitlements are granted. Plan limits are server enforced, with daily quotas in IST.
 - Audit: Admin content operations logged.
 
 ## Run tests
@@ -62,5 +62,5 @@ See [the updated launch checklist](docs/LAUNCH.md) for the private review-bank w
 ### 0.9 — source evidence and operations
 Structured private Talathi candidate identity/dedup, explicit final-key approval, persistent rate limiting, account data export/closure, operations panel, PostgreSQL regression and synthetic dump/restore drill. Private content is never committed and owner approval is required. See [Operations](docs/OPERATIONS.md) and [Launch](docs/LAUNCH.md).
 
-### Mentrix web release (0.14.17)
-The existing repository, database, API URLs, session storage and payment configuration are intentionally preserved. The public brand is Mentrix; the tutor is named Mivo. The original generated illustration and supplied logo are stored locally, with no third-party image dependency. Tutor chat export is an explicit local download; prompt shortcuts do not send messages. Focus timing uses the browser clock while navigating and is reset when the account changes or the page reloads. No new external services, charges or live billing settings are introduced.
+### Mentrix web release (0.14.18)
+Adds a separate live monthly Razorpay subscription flow: Premium ₹149/month and Pro ₹299/month. The app validates configured live plan IDs, verifies subscription callbacks, grants access only after a provider-confirmed captured cycle charge, records billing history, and supports cancellation at the end of the paid cycle. Legacy live prepaid checkout is off by default. Live charges remain blocked until every owner and infrastructure launch gate is completed; see [LIVE-PAYMENTS.md](docs/LIVE-PAYMENTS.md).

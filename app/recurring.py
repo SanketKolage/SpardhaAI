@@ -41,6 +41,10 @@ def request_provider(path,payload=None):
 
 @app.get('/api/billing/recurring')
 def recurring_status(u=Depends(current_user),db=Depends(db_session)):
+    from .live_billing import mode
+    if mode()=='live':
+        from .live_recurring import live_recurring_status
+        return live_recurring_status(u,db)
     rows=db.query(RecurringAgreement).filter_by(user_id=u.id).order_by(RecurringAgreement.created_at.desc()).limit(10).all()
     return {'available':{p:configured(p) for p in PRICES},'agreements':[{'id':x.id,'plan':x.plan,'status':x.status,'expires_at':x.last_cycle_end.isoformat() if x.last_cycle_end else None} for x in rows],'mode':'test'}
 
