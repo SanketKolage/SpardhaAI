@@ -1,0 +1,50 @@
+/* Shared by the two embedded study clients only. */
+@media(max-width:720px){
+ body{touch-action:manipulation}
+ .mobilehead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;z-index:15}
+ .mobilehead .mentrix-brand{width:132px;max-width:42%}
+ .mobilehead select{width:52%;min-width:0;min-height:46px;font-size:14px}
+ .main,.topbar,.content,.card,.studio-action,.mentor-card,.grid>*{min-width:0}
+ .content{padding:14px 12px 108px;overflow-wrap:anywhere}
+ .topbar{padding:5px 12px;flex-wrap:wrap;gap:4px}
+ .topbar-title{flex:1;min-width:75px;overflow-wrap:anywhere}
+ .topright{gap:5px}
+ .lang,.avatar,.btn,.auth-toggle,.password-reveal,.mentor-text-action{min-height:44px;min-width:44px}
+ input.input,textarea.input,select.select{font-size:16px}
+ .mobile-bottom{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));height:auto;align-items:stretch;padding:5px 4px 7px;gap:2px;background:white;box-shadow:0 -5px 20px #2024540d}
+ .mobile-bottom button{min-width:0;min-height:60px;height:auto;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:4px;border-radius:12px;white-space:normal}
+ .mobile-bottom button span{font-size:11px;line-height:1.35;overflow-wrap:anywhere;max-width:100%}
+ .mobile-bottom button[aria-current=page]{color:#3931ac;background:#efedff}
+ .mentor-chat.chat{height:clamp(235px,43vh,460px)}
+ .mentor-header{gap:8px}.mentor-toolbar{width:100%;display:grid;grid-template-columns:1fr 1fr}
+ .mentor-toolbar .btn{min-height:44px;white-space:normal}
+ .mentor-card .mentor-form{align-items:center}
+ .mentor-composer{scroll-margin-bottom:110px}
+ .mentor-question{scroll-margin-bottom:160px}
+ .mentor-card:focus-within .mentor-chat{height:clamp(150px,34vh,380px)}
+ .option,.task{line-height:1.55;min-height:48px}
+ .studio-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .studio-action{min-height:115px}
+ .studio-action strong{font-size:14px}.studio-action small{font-size:12px}
+ .studio-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .studio-stat .muted{font-size:12px}
+ .auth-main{padding:16px 20px}
+ .auth-main .auth-top .mentrix-brand{width:196px}
+ .auth-footer a,.text-button{display:inline-flex;align-items:center;min-height:44px}
+ .focus-actions{flex-wrap:wrap}
+ :focus-visible{outline:3px solid #6655dc;outline-offset:2px}
+}
+@media(max-width:720px) and (max-height:490px){
+ .mobilehead{position:static}
+ body:focus-within .mobile-bottom{position:static}
+}
+@media(prefers-reduced-motion:no-preference){
+ .content,.auth-center{animation:mentrix-in .22s ease-out}
+ .mobile-bottom button,.studio-action,.btn,.option{transition:transform .14s ease,background-color .18s ease}
+ .mobile-bottom button:active,.studio-action:active,.btn:active,.option:active{transform:scale(.97)}
+ .mobile-bottom [aria-current=page] svg{animation:mentrix-lift .28s ease-out}
+ .mentor-message:last-child{animation:mentrix-in .2s ease-out}
+}
+@keyframes mentrix-in{from{opacity:.65;transform:translateY(5px)}to{opacity:1;transform:none}}
+@keyframes mentrix-lift{50%{transform:translateY(-3px)}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

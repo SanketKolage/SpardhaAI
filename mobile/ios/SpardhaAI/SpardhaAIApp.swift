@@ -27,10 +27,17 @@ final class StudyModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.applicationNameForUserAgent = "SpardhaAIStudyBeta/1.0"
+        if let file = Bundle.main.url(forResource:"phone", withExtension:"css"),
+           let css = try? String(contentsOf:file, encoding:.utf8),
+           let data = try? JSONEncoder().encode(css), let literal = String(data:data, encoding:.utf8) {
+            let js = "if(location.origin==='https://spardhaai-api-pueo.onrender.com'){const s=document.createElement('style');s.textContent=\(literal);document.head.appendChild(s)}"
+            config.userContentController.addUserScript(WKUserScript(source:js,injectionTime:.atDocumentEnd,forMainFrameOnly:true))
+        }
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
         open(path: "/")
     }
     func open(path: String) {
@@ -56,10 +63,10 @@ final class StudyModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loading=false }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        loading=false;status="Connection unavailable. Tap Reload. / इंटरनेट उपलब्ध नाही. पुन्हा प्रयत्न करा."
+        if (error as NSError).code == NSURLErrorCancelled { return };loading=false;status="Connection unavailable. Tap Reload. / इंटरनेट उपलब्ध नाही. पुन्हा प्रयत्न करा."
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        loading=false;status="Service unavailable. Tap Reload. / सेवा उपलब्ध नाही."
+        if (error as NSError).code == NSURLErrorCancelled { return };loading=false;status="Service unavailable. Tap Reload. / सेवा उपलब्ध नाही."
     }
     // Default WebKit certificate validation is retained; no trust override.
 }
@@ -76,16 +83,19 @@ struct SpardhaAIApp: App {
     var body: some Scene {
         WindowGroup {
             VStack(spacing: 0) {
-                HStack {
-                    Button("Study / अभ्यास") { model.open(path:"/") }
-                    Spacer()
-                    Button("Daily / दैनिक") { model.open(path:"/daily") }
-                    Spacer()
-                    Button("Reload / पुन्हा") { model.reload() }
+                HStack(spacing: 0) {
+                    Button { model.open(path:"/") } label: {
+                        Label("Study", systemImage:"book").frame(maxWidth:.infinity,minHeight:48)
+                    }.accessibilityLabel("Study / अभ्यास")
+                    Button { model.open(path:"/daily") } label: {
+                        Label("Daily", systemImage:"calendar").frame(maxWidth:.infinity,minHeight:48)
+                    }.accessibilityLabel("Daily / दैनिक")
+                    Button { model.reload() } label: {
+                        Image(systemName:"arrow.clockwise").frame(width:54,height:48)
+                    }.accessibilityLabel("Reload / पुन्हा प्रयत्न")
                 }
-                .font(.footnote.bold())
-                .padding()
-                .background(Color(red:0.063,green:0.345,blue:0.294))
+                .font(.subheadline.bold())
+                .background(Color(red:0.188,green:0.157,blue:0.502))
                 .foregroundColor(.white)
                 if model.loading { ProgressView().progressViewStyle(.linear) }
                 if !model.status.isEmpty { Text(model.status).font(.footnote).padding() }

@@ -325,6 +325,7 @@ with tempfile.TemporaryDirectory() as d:
             native=browser.new_page(viewport={'width':390,'height':844},user_agent='SpardhaAIStudyBeta/1.0')
             native.on('pageerror',lambda error:errors.append(str(error)))
             native.goto('http://127.0.0.1:8765/#subscription')
+            native.add_style_tag(path=str(root/'mobile/shared/phone.css'))
             native.locator('#authtoggle').click()
             native.locator('[name=name]').fill('Native Beta Student')
             native.locator('[name=email]').fill('native-browser@example.test')
@@ -333,8 +334,26 @@ with tempfile.TemporaryDirectory() as d:
             expect(native.locator('.dashboard-banner')).to_be_visible()
             expect(native.locator('.mobilehead select option[value=subscription]')).to_have_count(0)
             expect(native.locator('.mobilehead select option[value=admin]')).to_have_count(0)
+            def check_phone():
+                for width in [320,360,390,430]:
+                    native.set_viewport_size({'width':width,'height':740})
+                    assert native.evaluate('document.documentElement.scrollWidth <= innerWidth+2'),('phone overflow',width)
+                    assert native.locator('.mobile-bottom button').evaluate_all("""buttons=>buttons.length===5 && buttons.every((b,i)=>{
+                        const r=b.getBoundingClientRect();
+                        return r.width>=44 && r.height>=44 && r.right<=innerWidth+1 && r.left>=0 && (!i || buttons[i-1].getBoundingClientRect().right<=r.left+1);
+                    })"""),('phone navigation alignment',width)
+            check_phone()
+            native.emulate_media(reduced_motion='reduce')
+            assert native.locator('.content').evaluate("el=>getComputedStyle(el).animationName")=='none'
             native.locator('.mobilehead select').select_option('tutor')
             expect(native.locator('#mentor-title')).to_have_text('Mivo')
+            check_phone()
+            native.locator('.studio-language .lang').last.click()
+            expect(native.locator('#mentorPrompt0')).to_contain_text('संकल्पना')
+            check_phone()
+            native.locator('.studio-language .lang').first.click()
+            expect(native.locator('#mentorPrompt0')).to_contain_text('Understand')
+            print('PASS native CSS: 320/360/390/430, Marathi and English tutor, reduced motion and touch targets')
             assert native.evaluate('document.documentElement.scrollWidth <= innerWidth+2'),'Mobile tutor overflow'
             if os.getenv('STUDIO_SCREENSHOT_DIR'):
                 native.screenshot(path=str(Path(os.environ['STUDIO_SCREENSHOT_DIR'])/'mivo-mobile.png'))
