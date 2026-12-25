@@ -326,18 +326,27 @@ with tempfile.TemporaryDirectory() as d:
             native.on('pageerror',lambda error:errors.append(str(error)))
             native.goto('http://127.0.0.1:8765/#subscription')
             native.add_style_tag(path=str(root/'mobile/shared/phone.css'))
+            native.add_script_tag(path=str(root/'mobile/shared/phone.js'))
+            assert native.evaluate('mentrixBack()') is False
             native.locator('#authtoggle').click()
             native.locator('[name=name]').fill('Native Beta Student')
             native.locator('[name=email]').fill('native-browser@example.test')
             native.locator('[name=password]').fill('NativeBrowser12345')
             native.locator('#authsubmit').click()
             expect(native.locator('.dashboard-banner')).to_be_visible()
-            expect(native.locator('.mobilehead select option[value=subscription]')).to_have_count(0)
-            expect(native.locator('.mobilehead select option[value=admin]')).to_have_count(0)
+            expect(native.locator('.topbar select option[value=subscription]')).to_have_count(0)
+            expect(native.locator('.topbar select option[value=admin]')).to_have_count(0)
             def check_phone():
                 for width in [320,360,390,430]:
                     native.set_viewport_size({'width':width,'height':740})
                     assert native.evaluate('document.documentElement.scrollWidth <= innerWidth+2'),('phone overflow',width)
+                    assert native.evaluate("""()=>{
+                        const box=s=>document.querySelector(s).getBoundingClientRect();
+                        const brand=box('.mobilehead .mentrix-brand'), lang=box('.mobilehead .studio-language'),
+                              profile=box('.mobilehead .avatar'), menu=box('.topbar select');
+                        return brand.right<=lang.left+1 && lang.right<=profile.left+1 &&
+                            profile.right<=innerWidth && menu.top>=profile.bottom-1 && menu.height>=44;
+                    }"""),('header alignment',width)
                     assert native.locator('.mobile-bottom button').evaluate_all("""buttons=>buttons.length===5 && buttons.every((b,i)=>{
                         const r=b.getBoundingClientRect();
                         return r.width>=44 && r.height>=44 && r.right<=innerWidth+1 && r.left>=0 && (!i || buttons[i-1].getBoundingClientRect().right<=r.left+1);
@@ -345,7 +354,7 @@ with tempfile.TemporaryDirectory() as d:
             check_phone()
             native.emulate_media(reduced_motion='reduce')
             assert native.locator('.content').evaluate("el=>getComputedStyle(el).animationName")=='none'
-            native.locator('.mobilehead select').select_option('tutor')
+            native.locator('.topbar select').select_option('tutor')
             expect(native.locator('#mentor-title')).to_have_text('Mivo')
             check_phone()
             native.locator('.studio-language .lang').last.click()
@@ -357,8 +366,22 @@ with tempfile.TemporaryDirectory() as d:
             assert native.evaluate('document.documentElement.scrollWidth <= innerWidth+2'),'Mobile tutor overflow'
             if os.getenv('STUDIO_SCREENSHOT_DIR'):
                 native.screenshot(path=str(Path(os.environ['STUDIO_SCREENSHOT_DIR'])/'mivo-mobile.png'))
-            native.locator('.mobilehead select').select_option('practice')
+            native.locator('.topbar select').select_option('practice')
             expect(native.locator('.sample-settings summary')).to_be_visible()
+            assert native.evaluate('mentrixBack()') is True
+            expect(native.locator('.dashboard-banner')).to_be_visible()
+            assert native.evaluate('mentrixBack()') is False
+            for route in ['coach','planner','analytics','updates','mock','settings','tutor']:
+                native.locator('.topbar select').select_option(route)
+                expect(native.locator('.content')).not_to_contain_text('Loading…')
+                expect(native.locator('.topbar select')).to_have_value(route)
+                assert native.evaluate('mentrixBack()') is True,route
+                expect(native.locator('.dashboard-banner')).to_be_visible()
+            native.set_viewport_size({'width':840,'height':390})
+            expect(native.locator('.topbar .topright')).to_have_count(1)
+            native.set_viewport_size({'width':360,'height':740})
+            expect(native.locator('.mobilehead .topright')).to_have_count(1)
+            print('PASS phone header, rotation layout, dashboard exit signal and study Back routes')
             native.close()
             print('PASS native study beta shared mobile UI and disabled purchase/admin navigation')
             assert not errors,errors
