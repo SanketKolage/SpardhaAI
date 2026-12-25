@@ -577,3 +577,30 @@ def service_worker():
 def web_manifest():
     return FileResponse(ROOT/'static'/'manifest.webmanifest', media_type='application/manifest+json',
                         headers={'Cache-Control':'no-cache'})
+
+class TutorFlag(BaseModel):
+    excerpt: str = Field(min_length=1, max_length=2000)
+
+@app.post('/api/tutor/report')
+def flag_tutor(v:TutorFlag, u:User=Depends(current_user), db:Session=Depends(db_session)):
+    excerpt=v.excerpt.strip()
+    if not excerpt or '\x00' in excerpt:
+        raise HTTPException(422,'Invalid excerpt')
+    recent=db.query(Audit).filter_by(actor_id=u.id,action='tutor_flag').filter(
+        Audit.created_at >= datetime.utcnow()-timedelta(days=1))
+    if recent.filter_by(details=excerpt).first():
+        return {'reported':True}
+    if recent.count()>=20:
+        raise HTTPException(429,'Report limit reached')
+    db.add(Audit(actor_id=u.id,action='tutor_flag',details=excerpt))
+    db.commit()
+    return {'reported':True}
+
+@app.get('/api/admin/tutor-reports')
+def tutor_flags(u:User=Depends(admin), db:Session=Depends(db_session)):
+    rows=db.query(Audit).filter_by(action='tutor_flag').order_by(Audit.id.desc()).limit(50)
+    return [{'id':row.id,'excerpt':row.details,'date':row.created_at} for row in rows]
+
+@app.get('/delete-account',include_in_schema=False)
+def delete_instructions():
+    return FileResponse(ROOT/'static'/'delete-account.html')
