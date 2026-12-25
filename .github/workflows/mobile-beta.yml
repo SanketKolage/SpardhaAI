@@ -20,8 +20,8 @@ jobs:
       - name: Ensure free Android SDK components
         shell: bash
         run: |
-          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]]; then
-            sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]]; then
+            sdkmanager "platforms;android-36" "build-tools;35.0.0"
           fi
       - name: Build and verify beta APK
         run: bash mobile/android/build-beta.sh
@@ -31,4 +31,5 @@ jobs:
           path: |
             mobile/android/build/Mentrix-Android-beta.apk
             mobile/android/build/Mentrix-Android-beta.sha256
+            mobile/android/build/Mentrix-150-unsigned.aab
           retention-days: 7
