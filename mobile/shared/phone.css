@@ -48,3 +48,15 @@
 @keyframes mentrix-in{from{opacity:.65;transform:translateY(5px)}to{opacity:1;transform:none}}
 @keyframes mentrix-lift{50%{transform:translateY(-3px)}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+@media(max-width:720px){
+ .mobilehead .topright{display:flex;align-items:center;flex-shrink:0;gap:6px}
+ .mobilehead .studio-language{display:flex;align-items:center;gap:2px}
+ .mobilehead .avatar{width:44px;height:44px}
+ .mobilehead .lang{padding:4px 6px;font-size:13px}
+ .mobilehead .mentrix-brand{max-width:40%;min-width:0}
+ .topbar select{flex:1;min-height:46px;min-width:0;max-width:100%;padding:8px 12px;border-radius:12px;border:1px solid #dedbf2;color:#373096;background:#f5f4ff;font-weight:650;font-size:16px}
+ .topbar:has(>select) .topbar-title{display:none}
+ .topbar{padding:6px 12px 10px}
+ .mobilehead .workspace-search{display:none}
+}

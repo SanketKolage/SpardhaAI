@@ -10,11 +10,13 @@ targets:
       - path: SpardhaAI
       - path: ../shared/phone.css
         buildPhase: resources
+      - path: ../shared/phone.js
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.spardhaai.study
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Mentrix
-        MARKETING_VERSION: "0.14.18"
-        CURRENT_PROJECT_VERSION: "148"
+        MARKETING_VERSION: "0.14.19"
+        CURRENT_PROJECT_VERSION: "149"
         SWIFT_VERSION: "5.0"

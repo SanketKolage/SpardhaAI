@@ -33,6 +33,10 @@ final class StudyModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
             let js = "if(location.origin==='https://spardhaai-api-pueo.onrender.com'){const s=document.createElement('style');s.textContent=\(literal);document.head.appendChild(s)}"
             config.userContentController.addUserScript(WKUserScript(source:js,injectionTime:.atDocumentEnd,forMainFrameOnly:true))
         }
+        if let file = Bundle.main.url(forResource:"phone", withExtension:"js"),
+           let script = try? String(contentsOf:file, encoding:.utf8) {
+            config.userContentController.addUserScript(WKUserScript(source:"if(location.origin==='https://spardhaai-api-pueo.onrender.com'){"+script+"}",injectionTime:.atDocumentEnd,forMainFrameOnly:true))
+        }
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
@@ -84,12 +88,7 @@ struct SpardhaAIApp: App {
         WindowGroup {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    Button { model.open(path:"/") } label: {
-                        Label("Study", systemImage:"book").frame(maxWidth:.infinity,minHeight:48)
-                    }.accessibilityLabel("Study / अभ्यास")
-                    Button { model.open(path:"/daily") } label: {
-                        Label("Daily", systemImage:"calendar").frame(maxWidth:.infinity,minHeight:48)
-                    }.accessibilityLabel("Daily / दैनिक")
+                    Spacer()
                     Button { model.reload() } label: {
                         Image(systemName:"arrow.clockwise").frame(width:54,height:48)
                     }.accessibilityLabel("Reload / पुन्हा प्रयत्न")

@@ -12,7 +12,7 @@ mkdir -p build/classes build/dex build/test
 javac -d build/test src/com/spardhaai/study/NavigationPolicy.java test/com/spardhaai/study/NavigationPolicyTest.java
 java -cp build/test com.spardhaai.study.NavigationPolicyTest
 "$TOOLS/aapt2" compile --dir build/res -o build/resources.zip
-"$TOOLS/aapt2" link -A ../shared --manifest AndroidManifest.xml -I "$PLATFORM" --min-sdk-version 26 --target-sdk-version 35 --version-code 148 --version-name 0.14.18-beta -o build/unsigned.apk build/resources.zip
+"$TOOLS/aapt2" link -A ../shared --manifest AndroidManifest.xml -I "$PLATFORM" --min-sdk-version 26 --target-sdk-version 35 --version-code 149 --version-name 0.14.19-beta -o build/unsigned.apk build/resources.zip
 javac -source 8 -target 8 -encoding UTF-8 -cp "$PLATFORM" -d build/classes $(find src -name '*.java')
 "$TOOLS/d8" --lib "$PLATFORM" --min-api 26 --output build/dex $(find build/classes -name '*.class')
 (cd build/dex && zip -q -j ../unsigned.apk classes.dex)

@@ -27,12 +27,21 @@ public final class StudyActivity extends Activity {
                 v.setPadding(i.left,i.top,i.right,i.bottom);return insets;
             });
         }
-        LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);bar.setBackgroundColor(green);bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        boolean mr="mr".equals(java.util.Locale.getDefault().getLanguage());
-        addButton(bar,mr?"अभ्यास":"Study",()->{open(NavigationPolicy.ORIGIN+"/");});
-        addButton(bar,mr?"दैनिक":"Daily",()->open(NavigationPolicy.ORIGIN+"/daily"));
-        addButton(bar,mr?"पुन्हा प्रयत्न":"Reload",()->{if(failed)open(lastStudy);else web.reload();});
-        layout.addView(bar);
+        LinearLayout bar=new LinearLayout(this);
+        bar.setGravity(android.view.Gravity.END|android.view.Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(green);
+        ImageButton reload=new ImageButton(this);
+        reload.setImageResource(android.R.drawable.ic_popup_sync);
+        reload.setColorFilter(Color.WHITE);
+        reload.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x40ffffff),new android.graphics.drawable.ColorDrawable(green),null));
+        reload.setContentDescription("Reload / पुन्हा प्रयत्न");
+        reload.setOnClickListener(v->{if(failed)open(lastStudy);else web.reload();});
+        bar.addView(reload,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        layout.addView(bar,new LinearLayout.LayoutParams(-1,-2));
+        if(android.os.Build.VERSION.SDK_INT>=33)
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::studyBack);
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);layout.addView(progress,new LinearLayout.LayoutParams(-1,dp(3)));
         status=new TextView(this);status.setBackgroundColor(Color.WHITE);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);status.setPadding(dp(16),dp(10),dp(16),dp(10));status.setTextColor(green);status.setVisibility(View.GONE);layout.addView(status);
         web=new WebView(this); layout.addView(web,new LinearLayout.LayoutParams(-1,0,1));
@@ -83,14 +92,26 @@ public final class StudyActivity extends Activity {
             java.util.Scanner scan=new java.util.Scanner(in,"UTF-8").useDelimiter("\\A")){
             String css=org.json.JSONObject.quote(scan.next());
             view.evaluateJavascript("(()=>{if(location.origin!=='"+NavigationPolicy.ORIGIN+"'||document.getElementById('mentrix-phone'))return;const s=document.createElement('style');s.id='mentrix-phone';s.textContent="+css+";document.head.appendChild(s)})()",null);
+            try(java.io.InputStream js=getAssets().open("phone.js");
+                java.util.Scanner code=new java.util.Scanner(js,"UTF-8").useDelimiter("\\A")){
+                view.evaluateJavascript("if(location.origin==='"+NavigationPolicy.ORIGIN+"'){"+code.next()+"}",null);
+            }
         }catch(java.io.IOException e){android.util.Log.w("Mentrix","Phone style unavailable");}
-    }
-    private void addButton(LinearLayout bar,String label,Runnable action){
-        Button b=new Button(this); b.setText(label);b.setTextSize(14);b.setMinHeight(dp(48));b.setPadding(dp(4),dp(6),dp(4),dp(6)); b.setAllCaps(false);b.setTextColor(Color.WHITE);b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x40ffffff),new android.graphics.drawable.ColorDrawable(green),null));
-        b.setOnClickListener(v->action.run());bar.addView(b,new LinearLayout.LayoutParams(0,-2,1));
     }
     private void message(String text){status.setText(text);status.setVisibility(View.VISIBLE);progress.setVisibility(View.GONE);}
     private void open(String url){if(NavigationPolicy.classify(url,false)==NavigationPolicy.Destination.STUDY)web.loadUrl(url);}
-    @Override public void onBackPressed(){if(web.canGoBack())web.goBack();else super.onBackPressed();}
+    private void studyBack(){
+        if(web==null||failed){finish();return;}
+        String url=web.getUrl();
+        if(NavigationPolicy.classify(url,false)!=NavigationPolicy.Destination.STUDY){finish();return;}
+        if(!"/".equals(Uri.parse(url).getPath())){
+            if(web.canGoBack())web.goBack();else open(NavigationPolicy.ORIGIN+"/");
+            return;
+        }
+        web.evaluateJavascript("typeof window.mentrixBack==='function' && window.mentrixBack()",result->{
+            if(!"true".equals(result)&&!isFinishing()&&!isDestroyed())finish();
+        });
+    }
+    @Override public void onBackPressed(){studyBack();}
     @Override public void onDestroy(){if(web!=null){web.stopLoading();web.destroy();}super.onDestroy();}
 }
