@@ -5,9 +5,9 @@ from pydantic import BaseModel,Field
 from .main import app,admin,db_session,Question,User,Audit
 from .practice_catalog_logic import CATALOG,MARKER,catalog,canonical,batch_digest
 from .question_generation import fingerprint
-from . import practice_patterns
+from . import practice_patterns, mains_patterns
 
-CATALOGS={CATALOG:catalog,practice_patterns.CATALOG:practice_patterns.catalog}
+CATALOGS={CATALOG:catalog,practice_patterns.CATALOG:practice_patterns.catalog,mains_patterns.CATALOG:mains_patterns.catalog}
 
 def selected(catalog_id):
     if catalog_id not in CATALOGS:raise HTTPException(422,"Unknown practice catalog")

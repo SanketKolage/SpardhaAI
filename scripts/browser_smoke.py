@@ -130,6 +130,13 @@ with tempfile.TemporaryDirectory() as d:
             transcript=Path(chat_download.value.path()).read_text('utf8')
             assert 'Mentrix · Mivo' in transcript and 'Calculated answer: 100' in transcript
             expect(page.get_by_role('button',name='Copy answer').last).to_be_visible()
+            report=page.locator('.mentor-report').last
+            report.locator('summary').click()
+            report.locator('button').click()
+            expect(report.locator('button')).to_have_text('Report sent')
+            assert page.request.get('http://127.0.0.1:8765/delete-account').ok
+            assert page.request.get('http://127.0.0.1:8765/api/admin/tutor-reports').status in (401,403)
+            print('PASS Mivo report and account deletion instructions')
             page.locator('#mentor-clear').click()
             expect(page.locator('.mentor-welcome')).to_be_visible()
             expect(page.locator('#mentor-download')).to_be_disabled()

@@ -18,7 +18,7 @@ function mentorMessages(){
  return S.chat.map((x,i)=>{
   if(x.who==='user')return `<article class="mentor-message student-message"><div class="mentor-message-body"><span class="mentor-author">${L('You','तुम्ही')}</span><div class="bubble user">${E(x.text)}</div></div></article>`;
   const sources=mentorSourceList(x),quotes=(x.sources||[]).flatMap(s=>(s.supporting_quotes||[]).map(q=>`<p>${E(q)}</p>`)).join('');
-  return `<article class="mentor-message bot-message">${mentorAvatar()}<div class="mentor-message-body"><span class="mentor-author">Mivo</span><div class="bubble">${x.pending?`<div class="mentor-thinking" role="status" aria-label="${L('Mivo is checking sources','मिवो संदर्भ तपासत आहे')}"><span></span><span></span><span></span><small>${L('Checking sources…','संदर्भ तपासत आहे…')}</small></div>`:E(x.text)}${sources?`<div class="mentor-source-list"><strong>${L('Sources','संदर्भ')}</strong><ul>${sources}</ul></div>`:''}${quotes?`<details class="mentor-quotes mini"><summary>${L('Supporting source passages','समर्थन करणारे मूळ उतारे')}</summary>${quotes}</details>`:''}${x.mode?`<p class="mentor-mode mini">${E(tutorMode(x.mode))}</p>`:''}</div>${x.pending?'':`<button type="button" class="mentor-text-action" onclick="mentorCopy(${i})">${L('Copy answer','उत्तर कॉपी करा')}</button>`}</div></article>`;
+  return `<article class="mentor-message bot-message">${mentorAvatar()}<div class="mentor-message-body"><span class="mentor-author">Mivo</span><div class="bubble">${x.pending?`<div class="mentor-thinking" role="status" aria-label="${L('Mivo is checking sources','मिवो संदर्भ तपासत आहे')}"><span></span><span></span><span></span><small>${L('Checking sources…','संदर्भ तपासत आहे…')}</small></div>`:E(x.text)}${sources?`<div class="mentor-source-list"><strong>${L('Sources','संदर्भ')}</strong><ul>${sources}</ul></div>`:''}${quotes?`<details class="mentor-quotes mini"><summary>${L('Supporting source passages','समर्थन करणारे मूळ उतारे')}</summary>${quotes}</details>`:''}${x.mode?`<p class="mentor-mode mini">${E(tutorMode(x.mode))}</p>`:''}</div>${x.pending?'':`<button type="button" class="mentor-text-action" onclick="mentorCopy(${i})">${L('Copy answer','उत्तर कॉपी करा')}</button><details class="mentor-report"><summary>${L('Report answer','उत्तर नोंदवा')}</summary><p>${L('Send the first 2,000 characters of this answer to Mentrix for review. Do not submit personal information.','उत्तरातील पहिली २,००० अक्षरे तपासणीसाठी मेंट्रिक्सकडे पाठवा. वैयक्तिक माहिती पाठवू नका.')}</p><button class="btn ghost" type="button" onclick="reportMivo(this,${i})">${L('Send report','तक्रार पाठवा')}</button></details>`}</div></article>`;
  }).join('');
 }
 function mentorScreen(status){return `<h1>${t('tutor')}</h1><p class="sub">${L('Learn in Marathi or English with source-backed help.','मराठी किंवा इंग्रजीत संदर्भाधारित मार्गदर्शन मिळवा.')}</p>
@@ -47,3 +47,26 @@ function focusToggle(){focusSync();if(focusState.deadline!==null)focusState.dead
 function focusReset(){focusSync();focusState.remaining=focusState.duration;focusState.deadline=null;focusUpdate()}
 function focusUpdate(){const el=document.getElementById('focus-time');if(!el)return;focusSync();el.textContent=focusFormat(focusState.remaining);const toggle=document.getElementById('focus-toggle'),duration=document.getElementById('focus-duration'),status=document.getElementById('focus-status');if(toggle)toggle.textContent=focusState.deadline!==null?L('Pause','थांबवा'):L('Start','सुरू करा');if(duration)duration.disabled=focusState.deadline!==null;const message=focusState.remaining===0?L('Session complete!','सत्र पूर्ण!'):'';if(status&&status.textContent!==message)status.textContent=message}
 setInterval(focusUpdate,250);
+
+async function reportMivo(button,index){
+ const message=S.chat[index];
+ if(!message||message.who==='user'||message.pending)return;
+ button.disabled=true;
+ try{
+  await api('/tutor/report','POST',{excerpt:Array.from(message.text).slice(0,2000).join('')});
+  button.textContent=L('Report sent','तक्रार पाठवली');
+ }catch(e){button.disabled=false;mentorStatus(e.message)}
+}
+async function readMivoReports(button){
+ const box=button.nextElementSibling;
+ button.disabled=true;
+ try{
+  const rows=await api('/admin/tutor-reports');
+  box.replaceChildren();
+  if(!rows.length)box.textContent=L('No reports','तक्रारी नाहीत');
+  for(const r of rows){
+   const p=document.createElement('p');p.style.overflowWrap='anywhere';
+   p.textContent='#'+r.id+' · '+r.date.slice(0,10)+' · '+r.excerpt;box.append(p);
+  }
+ }catch(e){box.textContent=e.message}finally{button.disabled=false}
+}
