@@ -1,10 +1,10 @@
 name: Android internal beta
 on:
   pull_request:
-    paths: ['mobile/android/**', '.github/workflows/mobile-beta.yml']
+    paths: ['mobile/android/**', 'mobile/shared/**', '.github/workflows/mobile-beta.yml']
   push:
     branches: [main]
-    paths: ['mobile/android/**', '.github/workflows/mobile-beta.yml']
+    paths: ['mobile/android/**', 'mobile/shared/**', '.github/workflows/mobile-beta.yml']
 permissions:
   contents: read
 jobs:
@@ -27,8 +27,8 @@ jobs:
         run: bash mobile/android/build-beta.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: SpardhaAI-Android-beta
+          name: Mentrix-Android-beta
           path: |
-            mobile/android/build/SpardhaAI-Android-beta.apk
-            mobile/android/build/SpardhaAI-Android-beta.sha256
+            mobile/android/build/Mentrix-Android-beta.apk
+            mobile/android/build/Mentrix-Android-beta.sha256
           retention-days: 7
